@@ -25,7 +25,25 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 import yaml
-from lerobot.policies.act.modeling_act import ACTPolicy
+
+
+def load_policy(policy_type: str, ckpt_path: str, device: torch.device):
+    """Dynamically load any supported LeRobot 0.6.1 policy offline."""
+    pt = policy_type.lower()
+    if pt == "act":
+        from lerobot.policies.act.modeling_act import ACTPolicy
+        pol = ACTPolicy.from_pretrained(ckpt_path)
+    elif pt == "diffusion":
+        from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
+        pol = DiffusionPolicy.from_pretrained(ckpt_path)
+    elif pt == "smolvla":
+        from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+        pol = SmolVLAPolicy.from_pretrained(ckpt_path)
+    else:
+        raise ValueError(f"Unsupported policy_type '{policy_type}'. Choose: act, diffusion, smolvla.")
+    pol.to(device)
+    pol.eval()
+    return pol
 
 
 EXPOSED_METHODS = ("attach", "reset", "step", "get_metadata", "close")
@@ -149,7 +167,7 @@ def _extract_state(policy_obs: Dict[str, Any], expected_dim: int, device: torch.
     raise KeyError(f"Could not find {expected_dim}-dim state in obs['policy']: {list(policy_obs.keys())}")
 
 
-def _get_cam_hw(policy: ACTPolicy, feature_key: str, default: Tuple[int, int] = (224, 224)) -> Tuple[int, int]:
+def _get_cam_hw(policy: Any, feature_key: str, default: Tuple[int, int] = (224, 224)) -> Tuple[int, int]:
     feat = policy.config.input_features.get(feature_key)
     if feat is not None and len(feat.shape) == 3:
         return (int(feat.shape[1]), int(feat.shape[2]))
@@ -158,12 +176,13 @@ def _get_cam_hw(policy: ACTPolicy, feature_key: str, default: Tuple[int, int] = 
 
 def build_lerobot_batch(
     obs: Dict[str, Any],
-    policy: ACTPolicy,
+    policy: Any,
     device: torch.device,
     state_dim: int = 77,
-) -> Dict[str, torch.Tensor]:
+    task_instruction: str = "",
+) -> Dict[str, Any]:
     policy_obs = obs.get("policy", obs)
-    return {
+    batch: Dict[str, Any] = {
         "observation.images.first_person_camera_rgb": _extract_camera(
             policy_obs,
             ("first_person_camera_rgb", "first_person_camera", "head_camera", "ego"),
@@ -184,6 +203,9 @@ def build_lerobot_batch(
         ),
         "observation.state": _extract_state(policy_obs, state_dim, device),
     }
+    if task_instruction:
+        batch["task"] = [task_instruction]
+    return batch
 
 
 def main() -> int:
@@ -208,10 +230,13 @@ def main() -> int:
     perturb_std = float(cfg.get("recovery", {}).get("perturb_std", 0.015))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[ECM-087] Loading offline ACT policy from {ckpt_path} on {device}...")
-    policy = ACTPolicy.from_pretrained(ckpt_path)
-    policy.to(device)
-    policy.eval()
+    policy_type = cfg["model"].get("policy_type", "act")
+    task_instruction = cfg["model"].get(
+        "task_instruction",
+        "Perform semiconductor chamber preventive maintenance: open lid, remove old disk, place in box, wipe chamber, install replacement disk, close lid.",
+    )
+    print(f"[ECM-087] Loading offline {policy_type.upper()} policy from {ckpt_path} on {device}...")
+    policy = load_policy(policy_type, ckpt_path, device)
 
     te_coeff = cfg["model"].get("temporal_ensemble_coeff")
     if te_coeff is not None and hasattr(policy.config, "temporal_ensemble_coeff"):
@@ -231,7 +256,13 @@ def main() -> int:
             step_idx = 0
 
             while True:
-                batch = build_lerobot_batch(obs, policy=policy, device=device, state_dim=77)
+                batch = build_lerobot_batch(
+                    obs,
+                    policy=policy,
+                    device=device,
+                    state_dim=77,
+                    task_instruction=task_instruction if policy_type == "smolvla" else "",
+                )
                 state_vec = batch["observation.state"][0].detach().cpu().numpy()
                 state_hist.append(state_vec)
 
