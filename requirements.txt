@@ -1,6 +1,8 @@
 huggingface_hub>=0.25.0
 hf_transfer
-lerobot==0.6.1
+lerobot[dataset]==0.6.1
+av>=15.0.0,<16.0.0
+packaging>=24.2,<26.0
 h5py>=3.10.0
 numpy>=1.26.0
 pyyaml>=6.0
