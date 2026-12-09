@@ -2,22 +2,17 @@
 
 Team **ECM-087** repository for the **Singapore Embodied AI Challenge for Manufacturing (ECM 2027 / RoboSG! 2027)**.
 
-## Architecture (Zero Local Storage Required)
-- **GitHub (`sgeai-2027-ecm087`)**: Code, configs, `Dockerfile`, notebooks, and download scripts only.
-- **Hugging Face Hub**: Source datasets (`sgeaichallenge/ecm2027_sim_data`) and trained checkpoints.
-- **Compute**: Cloud GPU VM / Neocloud (RunPod, Vast.ai, Lambda, Lightning.ai, or NRP baseline compute allocation).
+* **Master Playbook:** [`MASTER_PLAN.md`](MASTER_PLAN.md)
+* **Team Collaboration Guide:** [`CONTRIBUTING.md`](CONTRIBUTING.md)
+* **Shared Hugging Face Checkpoint Repo:** https://huggingface.co/sgeai-ecm087/ecm087-checkpoints
 
-## Quick Start
-1. **Download straight to Google Drive (no laptop storage):**
-   Open `notebooks/download_to_gdrive.ipynb` in Google Colab and run all cells.
-2. **Download directly on a Linux GPU VM / Neocloud:**
-   ```bash
-   pip install -r requirements.txt
-   python scripts/download_data.py --mode starter --dest data
-   python scripts/download_data.py --mode lerobot_batch1 --dest data
-   ```
-3. **Build offline submission Docker image:**
-   ```bash
-   docker build -t ecm087-submission:v1 .
-   docker run --gpus all --network none ecm087-submission:v1
-   ```
+## Architecture (Zero Local Storage Required)
+- **GitHub (`jackalaka21/sgeai-2027-ecm087`)**: Code, configs, `Dockerfile`, notebooks, and download scripts only.
+- **Hugging Face Hub (`sgeai-ecm087/ecm087-checkpoints`)**: Shared private model checkpoints for the 3-person team.
+- **Compute**: Google Colab Pro (A100/L4) for training + GitHub Actions for offline Docker builds (optional upgrade to RunPod / Linux GPU VM).
+
+## Quick Start (Phase 1 — Colab Pro)
+1. Open [Google Colab](https://colab.research.google.com/) → **File → Open notebook → GitHub → `jackalaka21/sgeai-2027-ecm087`** → select **`notebooks/train_act_colab.ipynb`**.
+2. Set runtime to **A100** or **L4** GPU.
+3. Add your Hugging Face **Write** token in Colab Secrets as `HF_TOKEN` (optional—otherwise the notebook prompts for login).
+4. Run all cells to smoke-test fine-tuning on 10 episodes of `batch1` and upload checkpoints to `sgeai-ecm087/ecm087-checkpoints`.
