@@ -1,0 +1,5 @@
+huggingface_hub[cli]>=0.25.0
+lerobot==0.6.1
+h5py>=3.10.0
+numpy>=1.26.0
+pyyaml>=6.0

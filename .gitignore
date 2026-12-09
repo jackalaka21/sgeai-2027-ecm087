@@ -1,0 +1,29 @@
+# Python / Environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Datasets & Large Artifacts (NEVER commit to GitHub)
+data/
+datasets/
+checkpoints/
+outputs/
+wandb/
+*.hdf5
+*.h5
+*.tar.gz
+*.zip
+*.parquet
+*.mp4
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin
+
+# Secrets & OS
+.env
+.DS_Store
+Thumbs.db
