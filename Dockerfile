@@ -42,4 +42,4 @@ COPY src/ /app/src/
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
-CMD ["python", "src/policy_server.py", "--config", "configs/deploy_act.yaml"]
+CMD ["python", "src/policy_server.py", "--config", "configs/deploy.yaml"]

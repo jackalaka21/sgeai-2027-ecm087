@@ -1,0 +1,34 @@
+# Runtime Deployment Config — Team ECM-087 Offline Policy Container
+# Verified against robofinals/distributed/proxy.py in rocochallenge/ecm2027_sim_track
+
+model:
+  policy_type: act                       # Options: act | diffusion | smolvla
+  checkpoint_path: /app/checkpoints/model
+  temporal_ensemble_coeff: 0.02          # Used by ACT; ignored by diffusion/smolvla
+  task_instruction: >-
+    Perform semiconductor chamber preventive maintenance: open chamber lid,
+    remove old disk, place old disk in box, wipe chamber interior,
+    install replacement disk, and close chamber lid.
+
+recovery:
+  # Stall/deadlock escape: if joint norm changes < stall_joint_eps over 90 steps (~3s @ 30Hz),
+  # flush the action queue and apply a small arm perturbation to escape local deadlocks.
+  stall_window_steps: 90
+  stall_joint_eps: 0.005
+  perturb_std: 0.015
+
+ipc:
+  host: 127.0.0.1
+  port: 50000
+  authkey: lightwheel
+
+eval:
+  test_num: 20
+
+env_cfg:
+  task: ChamberServiceTask
+  robot: Galbot-Mobile
+  layout: robofinals/data/assets/Scene/scene04_1.usd
+  scene_backend: local
+  task_backend: local
+  enable_full_local_scene: true
