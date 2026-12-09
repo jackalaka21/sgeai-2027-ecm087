@@ -1,9 +1,16 @@
-# Deployment config for Team ECM-087 Offline ACT Policy Container
-# Aligns with docs/CHAMBER_SERVICE_EVAL_DEPLOYMENT.md in rocochallenge/ecm2027_sim_track
+# Deployment config for Team ECM-087 Offline Policy Container
+# Verified against robofinals/distributed/proxy.py in rocochallenge/ecm2027_sim_track
 
 model:
   checkpoint_path: /app/checkpoints/model
-  temporal_ensemble_coeff: 0.01
+  temporal_ensemble_coeff: 0.02
+
+recovery:
+  # If joints move less than stall_joint_eps over 90 steps (~3s at 30 Hz),
+  # flush the action queue and apply a tiny arm perturbation to escape deadlocks.
+  stall_window_steps: 90
+  stall_joint_eps: 0.005
+  perturb_std: 0.015
 
 ipc:
   host: 127.0.0.1
