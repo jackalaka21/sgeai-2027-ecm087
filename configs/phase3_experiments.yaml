@@ -1,0 +1,68 @@
+# Phase 3 Experiment Matrix & Leaderboard Tracker (Team ECM-087)
+# Update this file after each official evaluation submission.
+
+target_bottlenecks:
+  - "Subtask 4: Wipe Chamber (6/13 pts = 46% of total score)"
+  - "Subtask 5: Install Replacement Disk (2/13 pts, gates Subtask 6)"
+
+experiments:
+  - id: exp00_official_baseline
+    description: "Official ACT checkpoint-50000 (batch1 only, 173 eps) packaged via Phase 2 Docker"
+    hf_repo: "sgeaichallenge/ecm27_sim_track"
+    hf_subfolder: "checkpoint-50000/pretrained_model"
+    docker_tag: "baseline"
+    status: "pending"
+    scores:
+      total_pct: null
+      points: null
+      s1_open: null
+      s2_remove: null
+      s3_box: null
+      s4_wipe: null
+      s5_install: null
+      s6_close: null
+
+  - id: exp01_all4_batches_act
+    description: "Fine-tune ACT from checkpoint-50000 on ALL 4 batches (~900 eps), 30k steps, lr=1e-5"
+    hf_repo: "sgeai-ecm087/ecm087-checkpoints"
+    hf_subfolder: "act-all4-30k/030000/pretrained_model"
+    hyperparams:
+      batches: ["batch1", "batch2", "batch3", "batch4"]
+      steps: 30000
+      batch_size: 32
+      lr: 1.0e-5
+      chunk_size: 100
+      n_action_steps: 1
+      temporal_ensemble_coeff: 0.01
+      image_transforms: false
+    status: "planned"
+
+  - id: exp02_all4_aug_wrist
+    description: "Add ColorJitter + RandomAffine augmentation to improve wrist-cam wiping & disk alignment"
+    hf_repo: "sgeai-ecm087/ecm087-checkpoints"
+    hf_subfolder: "act-all4-aug-40k/040000/pretrained_model"
+    hyperparams:
+      batches: ["batch1", "batch2", "batch3", "batch4"]
+      steps: 40000
+      batch_size: 32
+      lr: 1.0e-5
+      chunk_size: 100
+      n_action_steps: 1
+      temporal_ensemble_coeff: 0.01
+      image_transforms: true
+    status: "planned"
+
+  - id: exp03_tighter_temporal_ensemble
+    description: "Tune temporal_ensemble_coeff (0.05) and chunk_size (60) for finer contact control in Subtasks 4 & 5"
+    hf_repo: "sgeai-ecm087/ecm087-checkpoints"
+    hf_subfolder: "act-all4-te005-cs60/040000/pretrained_model"
+    hyperparams:
+      batches: ["batch1", "batch2", "batch3", "batch4"]
+      steps: 40000
+      batch_size: 32
+      lr: 8.0e-6
+      chunk_size: 60
+      n_action_steps: 1
+      temporal_ensemble_coeff: 0.05
+      image_transforms: true
+    status: "planned"

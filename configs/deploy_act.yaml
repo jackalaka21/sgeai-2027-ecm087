@@ -1,0 +1,22 @@
+# Deployment config for Team ECM-087 Offline ACT Policy Container
+# Aligns with docs/CHAMBER_SERVICE_EVAL_DEPLOYMENT.md in rocochallenge/ecm2027_sim_track
+
+model:
+  checkpoint_path: /app/checkpoints/model
+  temporal_ensemble_coeff: 0.01
+
+ipc:
+  host: 127.0.0.1
+  port: 50000
+  authkey: lightwheel
+
+eval:
+  test_num: 20
+
+env_cfg:
+  task: ChamberServiceTask
+  robot: Galbot-Mobile
+  layout: robofinals/data/assets/Scene/scene04_1.usd
+  scene_backend: local
+  task_backend: local
+  enable_full_local_scene: true
