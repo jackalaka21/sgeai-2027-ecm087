@@ -75,7 +75,15 @@ Rule-based, using the simulator's **ground-truth object states** from the raw HD
 - **Fallback policy:** ACT (`notebooks/01_train_act.ipynb`) or the official ACT baseline.
 
 ## Compute
-- **RunPod A100 (training):** a ~200 GB network volume at `/workspace`. Download directly from Hugging Face (`hf_transfer`). Checkpoints are pushed to `sgeai-ecm087/ecm087-checkpoints/<run>`. RunPod pods **can't run Docker**, so there's no sim or image building there.
+- **RunPod A100 (training):** a **≥300 GB** network volume at `/workspace` (raw and merged videos are ~90 GB each; the raw copy is deleted after merging). Set `HF_TOKEN` (write token) as a pod secret. Data comes straight from Hugging Face. RunPod pods **can't run Docker**, so there's no sim or image building there.
+  ```bash
+  cd /workspace && git clone <repo> sgeai-2027-ecm087 && cd sgeai-2027-ecm087 && git checkout chengyee/feat/data_labelling
+  bash runpod/setup.sh                       # venv on the volume, checks GPU / HF token / PaliGemma access
+  tmux new -s train
+  bash runpod/train_pi05.sh                  # data prep -> 200-step smoke test -> 30k steps (resumes if re-run)
+  ```
+  - Checkpoints (every 5k steps, `pretrained_model` only) are uploaded to `sgeai-ecm087/ecm087-checkpoints/<run>/<step>`. Old local optimizer states are pruned. The log is `/workspace/outputs/<run>.log`.
+  - Defaults: bf16, gradient checkpointing, batch 32, 30k steps, lr 2.5e-5 cosine (pi05 preset). On a GPU under 80 GB the script switches to LoRA r=32 with a frozen vision encoder. If the smoke test runs out of memory, use `BATCH=16`.
 - **Local PC (labelling):** an overnight streaming extraction of the raw archives. Run `python scripts/extract_states.py --workers 6` in `tmux`. It needs working DNS in WSL, an HF read token (`hf auth login`), sleep turned off, ~2 GB for the output, and temp space of up to 20 GB per worker (the largest HDF5 is 19 GB).
 - **Teammate PC, RTX 5060 Ti 16 GB (sim + eval + Docker build):**
   - Check early that the Isaac Sim version in the image supports Blackwell (sm_120).

@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# pi0.5 fine-tuning on RunPod: data prep (if needed) -> 200-step smoke test -> full run.
+# Checkpoints are uploaded to HF as they appear; old local optimizer states are pruned.
+# Re-running resumes: data prep is skipped if done, and the full run continues from the last checkpoint.
+#
+#   tmux new -s train
+#   bash runpod/train_pi05.sh                       # run 1: single task prompt
+#   RUN=pi05-run1-b16 BATCH=16 bash runpod/train_pi05.sh
+#   MODE=lora bash runpod/train_pi05.sh             # force LoRA (auto on <80 GB GPUs)
+#   SKIP_SMOKE=1 bash runpod/train_pi05.sh          # skip the smoke test
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+WS=${WS:-/workspace}
+PY=$WS/venv/bin/python
+TRAIN=$WS/venv/bin/lerobot-train
+export HF_HOME=$WS/hf_cache HF_HUB_ENABLE_HF_TRANSFER=1 TOKENIZERS_PARALLELISM=false
+
+RUN=${RUN:-pi05-run1}
+DATA=${DATA:-$WS/ecm087_pi05}
+RAW=${RAW:-$WS/raw}
+OUT=$WS/outputs/$RUN
+STEPS=${STEPS:-30000}
+BATCH=${BATCH:-32}
+SAVE_FREQ=${SAVE_FREQ:-5000}
+WORKERS=${WORKERS:-8}
+HF_CKPT_REPO=${HF_CKPT_REPO:-sgeai-ecm087/ecm087-checkpoints}
+MEM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+MODE=${MODE:-$([ "$MEM_MB" -ge 70000 ] && echo full || echo lora)}
+LOG=$WS/outputs/$RUN.log
+mkdir -p "$WS/outputs"
+log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
+
+log "=== $RUN: mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM_MB}MB ==="
+
+# ---------------------------------------------------------------- 1. data
+if [ ! -f "$DATA/meta/ecm087_split.json" ]; then
+  log "preparing dataset -> $DATA (download ~90 GB + merge; ~1-2 h)"
+  $PY scripts/prepare_pi05_dataset.py --raw "$RAW" --out "$DATA" 2>&1 \
+      | grep --line-buffered -v -E "moov atom|annexb" | tee -a "$LOG"
+  [ -f "$DATA/meta/ecm087_split.json" ] || { log "data prep FAILED"; exit 1; }
+  [ "${KEEP_RAW:-0}" = 1 ] || { log "deleting raw episode folders ($RAW)"; rm -rf "$RAW"; }
+fi
+TRAIN_EPS=$(jq -c .train "$DATA/meta/ecm087_split.json")
+log "train episodes: $(jq '.train|length' "$DATA/meta/ecm087_split.json"), holdout: $(jq '.holdout|length' "$DATA/meta/ecm087_split.json")"
+
+# ---------------------------------------------------------------- common args
+ARGS=(
+  --dataset.repo_id=local/ecm087_pi05 --dataset.root="$DATA" --dataset.episodes="$TRAIN_EPS"
+  --tolerance_s=0.001
+  --policy.type=pi05 --policy.pretrained_path=lerobot/pi05_base
+  --policy.dtype=bfloat16 --policy.gradient_checkpointing=true
+  --policy.push_to_hub=false --policy.device=cuda
+  --num_workers="$WORKERS" --log_freq=100 --wandb.enable="${WANDB:-false}"
+)
+if [ "$MODE" = lora ]; then
+  # 40 GB fallback: frozen vision encoder + LoRA (default pi05 targets) on the expert
+  ARGS+=(--policy.freeze_vision_encoder=true --peft.method_type=LORA --peft.r=32)
+fi
+
+# ---------------------------------------------------------------- 2. smoke test
+if [ "${SKIP_SMOKE:-0}" != 1 ] && [ ! -f "$OUT.smoke_ok" ]; then
+  log "smoke test: 200 steps"
+  rm -rf "$OUT-smoke"
+  if $TRAIN "${ARGS[@]}" --batch_size="$BATCH" --steps=200 --save_freq=200 --log_freq=20 \
+       --output_dir="$OUT-smoke" --job_name="$RUN-smoke" 2>&1 | tee -a "$LOG"; then
+    nvidia-smi --query-gpu=memory.used --format=csv,noheader | tee -a "$LOG"
+    touch "$OUT.smoke_ok"; rm -rf "$OUT-smoke"
+    log "smoke test OK (check loss went down and the step time above)"
+  else
+    log "smoke test FAILED: see $LOG (OOM -> BATCH=16 or MODE=lora)"; exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------- 3. checkpoint uploader (background)
+uploader() {
+  while true; do
+    for ck in "$OUT"/checkpoints/[0-9]*; do
+      [ -d "$ck/pretrained_model" ] || continue
+      step=$(basename "$ck"); marker="$ck/.uploaded"
+      [ -f "$marker" ] && continue
+      sleep 60   # let the save finish
+      if $PY -c "
+from huggingface_hub import HfApi, create_repo
+create_repo('$HF_CKPT_REPO', private=True, exist_ok=True)
+HfApi().upload_folder(repo_id='$HF_CKPT_REPO', folder_path='$ck/pretrained_model',
+    path_in_repo='$RUN/$step/pretrained_model', commit_message='$RUN step $step')
+"; then
+        touch "$marker"; log "uploaded checkpoint $step -> $HF_CKPT_REPO/$RUN/$step"
+        # keep optimizer state only for the newest checkpoint (needed to resume)
+        latest=$(ls -d "$OUT"/checkpoints/[0-9]* | sort | tail -1)
+        for old in "$OUT"/checkpoints/[0-9]*; do
+          [ "$old" != "$latest" ] && rm -rf "$old/training_state"
+        done
+      else
+        log "upload of $step failed, will retry"
+      fi
+    done
+    sleep 120
+  done
+}
+uploader & UPLOADER_PID=$!
+trap 'kill $UPLOADER_PID 2>/dev/null' EXIT
+
+# ---------------------------------------------------------------- 4. full run (resumes)
+if [ -f "$OUT/checkpoints/last/pretrained_model/train_config.json" ]; then
+  log "resuming $RUN from $(readlink -f "$OUT/checkpoints/last")"
+  $TRAIN --config_path="$OUT/checkpoints/last/pretrained_model/train_config.json" --resume=true 2>&1 | tee -a "$LOG"
+else
+  log "full run: $STEPS steps, save every $SAVE_FREQ"
+  $TRAIN "${ARGS[@]}" --batch_size="$BATCH" --steps="$STEPS" --save_freq="$SAVE_FREQ" \
+      --output_dir="$OUT" --job_name="$RUN" 2>&1 | tee -a "$LOG"
+fi
+log "training exited; waiting for checkpoint uploads (max 2 h)"
+for _ in $(seq 1 120); do
+  pending=0
+  for ck in "$OUT"/checkpoints/[0-9]*; do [ -f "$ck/.uploaded" ] || pending=$((pending + 1)); done
+  [ "$pending" -eq 0 ] && break
+  sleep 60
+done
+[ "${pending:-0}" -eq 0 ] || log "WARNING: $pending checkpoint(s) not uploaded; re-run this script to retry"
+log "=== $RUN done. Checkpoints: https://huggingface.co/$HF_CKPT_REPO/tree/main/$RUN ==="

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# One-time setup of a RunPod GPU pod for pi0.5 training (re-run after a pod restart is harmless).
+#
+# Pod:   1x A100 80GB (40GB works with LoRA), any RunPod PyTorch/CUDA template,
+#        network volume >= 300 GB mounted at /workspace (raw + merged videos are ~90 GB each).
+# Secret: set HF_TOKEN (a WRITE token with access to the sgeai-ecm087 org) in the pod's env.
+#
+#   cd /workspace && git clone <this repo> sgeai-2027-ecm087 && cd sgeai-2027-ecm087
+#   git checkout chengyee/feat/data_labelling
+#   bash runpod/setup.sh
+set -euo pipefail
+
+WS=${WS:-/workspace}
+VENV=$WS/venv
+TORCH_INDEX=${TORCH_INDEX:-https://download.pytorch.org/whl/cu128}   # needs NVIDIA driver >= 570
+export HF_HOME=$WS/hf_cache UV_CACHE_DIR=$WS/uv_cache
+
+echo "== GPU =="
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+MEM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+if [ "$MEM_MB" -lt 70000 ]; then echo "NOTE: <80 GB GPU -> train_pi05.sh will use MODE=lora"; fi
+df -h "$WS" | tail -1
+
+echo "== system packages =="
+if ! command -v ffmpeg >/dev/null; then apt-get update -qq && apt-get install -y -qq ffmpeg tmux jq >/dev/null; fi
+command -v jq >/dev/null || apt-get install -y -qq jq >/dev/null
+command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+
+echo "== python env ($VENV, Python 3.12) =="
+[ -x "$VENV/bin/python" ] || uv venv "$VENV" --python 3.12
+uv pip install --python "$VENV/bin/python" -q torch torchvision --index-url "$TORCH_INDEX"
+uv pip install --python "$VENV/bin/python" -q "lerobot[pi,dataset,training,peft]==0.6.1" \
+    "av>=15,<16" "packaging>=24.2,<26" hf_transfer h5py pandas
+"$VENV/bin/python" -c "import torch, lerobot; from importlib.metadata import version as v; \
+print('torch', torch.__version__, 'cuda ok:', torch.cuda.is_available(), '| lerobot', v('lerobot'))"
+
+echo "== Hugging Face access =="
+: "${HF_TOKEN:?set HF_TOKEN (write token with sgeai-ecm087 access) in the pod environment}"
+"$VENV/bin/hf" auth whoami
+"$VENV/bin/python" - <<'EOF'
+from transformers import AutoTokenizer
+from huggingface_hub import snapshot_download
+AutoTokenizer.from_pretrained("google/paligemma-3b-pt-224")   # gated: accept the licence on HF first
+print("PaliGemma tokenizer: OK")
+snapshot_download("lerobot/pi05_base")
+print("lerobot/pi05_base: downloaded")
+EOF
+echo "== setup done. Next: tmux new -s train ; bash runpod/train_pi05.sh =="
