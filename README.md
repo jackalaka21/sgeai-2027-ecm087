@@ -62,7 +62,7 @@ Rule-based, using the simulator's **ground-truth object states** from the raw HD
   5. Install: → new disk comes to rest in the chamber
   6. Close lid: → lid closed
 - Output: `labels/subtask_boundaries.csv` (committed; also in the private HF dataset `sgeai-ecm087/ecm087-states` with the extracted `.npz` files). Episodes with missing or out-of-order events are flagged and excluded from run 2.
-- **Frame indices are LeRobot v3.0 frames.** In some episodes the LeRobot conversion drops the first raw frames: `hdf_start_frame` in each episode's `conversion_report.json` (9 in 89 of 227 batch2 episodes, else 0). `lerobot_t = hdf5_t - hdf5_offset`. Actions match exactly after the shift.
+- **Frame indices are LeRobot v3.0 frames.** The LeRobot conversion drops the first raw frames (and the last one): `lerobot_t = hdf5_t - hdf5_offset`. batch2 has `hdf_start_frame` in each episode's `conversion_report.json` (9 in 89 of 227 episodes, else 0). batch1/3/4 have no report, so the offset is found by matching the LeRobot `action` column against the HDF5 actions, which match exactly: 8 for all 673 episodes. Labels: 899/900 valid (batch4 …385732 is `out_of_order`: the sponge was put down after the new disk was installed).
 - "Install" ends when the new disk is seated, the gripper has released and the hand has moved more than 5 cm away. "Disk at rest" alone was too early, because the gripper is often still holding or re-grasping it.
 - Status (14 Dec): batch2 is 227/227 valid. Median durations: open 14 s, remove 11 s, box 5 s, **wipe 105 s**, install 25 s, close 10 s. Checked by eye on head-camera contact sheets (`scripts/qc_contact_sheets.py`, ~30 episodes).
 
