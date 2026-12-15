@@ -262,7 +262,25 @@ def subtask_per_frame(row: dict) -> np.ndarray:
     return np.minimum(s, 5)
 
 
-def to_lerobot_frames(row: dict, h5_source_demo: str | None) -> None:
+def infer_offset(row: dict, h5_actions: np.ndarray) -> tuple[int, int]:
+    """No conversion_report.json (batch1/3/4): find the HDF5 start frame by matching actions.
+
+    The LeRobot `action` column is a straight copy of HDF5 `actions`, so the right offset
+    matches exactly (checked against batch2's known offsets). Returns (offset, T_lerobot).
+    """
+    import pandas as pd
+    p = hf_hub_download(REPO, f"{LEROBOT}/{row['batch']}/{row['episode']}/data/chunk-000/file-000.parquet",
+                        repo_type="dataset")
+    a = np.stack(pd.read_parquet(p, columns=["action"])["action"].to_numpy())
+    n = len(a)
+    errs = {o: float(np.abs(h5_actions[o:o + n] - a).max()) for o in range(0, 21) if o + n <= len(h5_actions)}
+    off = min(errs, key=errs.get)
+    if errs[off] > 1e-5:
+        raise ValueError(f"no exact action match (best offset {off}, err {errs[off]:.1e})")
+    return off, n
+
+
+def to_lerobot_frames(row: dict, h5_source_demo: str | None, h5_actions: np.ndarray | None = None) -> None:
     """Convert HDF5 frame indices to LeRobot v3.0 frame indices, in place.
 
     The LeRobot conversion sometimes drops the first HDF5 frames: its per-episode
@@ -277,11 +295,15 @@ def to_lerobot_frames(row: dict, h5_source_demo: str | None) -> None:
         rep = json.load(open(hf_hub_download(
             REPO, f"{LEROBOT}/{row['batch']}/{row['episode']}/conversion_report.json",
             repo_type="dataset")))
-    except Exception as e:  # noqa: BLE001
-        add_flag(f"no_lerobot_report:{type(e).__name__}")
-        return
-    off = int(rep.get("hdf_start_frame", 0))
-    T_lr = int(rep["output_frames"])
+        off = int(rep.get("hdf_start_frame", 0))
+        T_lr = int(rep["output_frames"])
+    except Exception:  # noqa: BLE001 - batch1/3/4 have no report: match actions instead
+        rep = {}
+        try:
+            off, T_lr = infer_offset(row, h5_actions)
+        except Exception as e:  # noqa: BLE001
+            add_flag(f"no_lerobot_alignment:{type(e).__name__}:{e}")
+            return
     row["T_hdf5"], row["hdf5_offset"], row["T"] = row.get("T"), off, T_lr
     for k in [*BOUNDARIES, "t_sponge_pick"]:
         if row.get(k) is not None:
@@ -324,7 +346,7 @@ def main() -> None:
             row["flags"] = (row.get("flags", "") + ";not_success").strip(";")
             row["valid"] = 0
         if not args.hdf5_frames:
-            to_lerobot_frames(row, meta["demos"][demos[0]].get("source_demo"))
+            to_lerobot_frames(row, meta["demos"][demos[0]].get("source_demo"), z[f"{demos[0]}/actions"])
         rows.append(row)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
