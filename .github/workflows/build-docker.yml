@@ -1,20 +1,26 @@
 name: Build & Push Offline Submission Docker Image
+# Same image as `bash sim/build_policy.sh submit ...` on the 5060 Ti PC. Fine for ACT; a pi0.5 image (~20 GB)
+# does not fit on the GitHub runner's disk, so build those on the PC.
 
 on:
   workflow_dispatch:
     inputs:
-      hf_model_repo:
-        description: "Hugging Face model repo containing the checkpoint"
+      policy_type:
+        description: "act | pi05 | pi05_subtask"
         required: true
-        default: "sgeai-ecm087/ecm087-checkpoints"
-      hf_subfolder:
-        description: "Subfolder path to pretrained_model inside the HF repo"
+        default: "act"
+      checkpoint:
+        description: "hf://<org>/<repo>/<subfolder> of the pretrained_model folder"
         required: true
-        default: "act-finetune-batch1-smoke/005000/pretrained_model"
+        default: "hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model"
+      n_action_steps:
+        description: "Actions per re-plan (0 = the checkpoint's own)"
+        required: true
+        default: "1"
       image_tag:
-        description: "Docker tag to publish to ghcr.io (e.g. baseline, v1, phase3-all4)"
+        description: "Docker tag to publish to ghcr.io (e.g. baseline, v1)"
         required: true
-        default: "v1"
+        default: "baseline"
 
 permissions:
   contents: read
@@ -47,10 +53,12 @@ jobs:
         with:
           context: .
           file: sim/Dockerfile
+          target: submission
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/sgeai-2027-ecm087:${{ inputs.image_tag }}
           build-args: |
-            HF_MODEL_REPO=${{ inputs.hf_model_repo }}
-            HF_SUBFOLDER=${{ inputs.hf_subfolder }}
+            POLICY_TYPE=${{ inputs.policy_type }}
+            CHECKPOINT=${{ inputs.checkpoint }}
+            N_ACTION_STEPS=${{ inputs.n_action_steps }}
           secrets: |
             hf_token=${{ secrets.HF_READ_TOKEN }}

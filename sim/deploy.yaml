@@ -15,6 +15,9 @@ model:
   hysteresis: 3                      # pi05_subtask: a subtask switch needs this many of the last 5 re-plans (3 of 5)
   snap_grippers: true                # demos only use gripper -1 / +1
   lora_base: null                    # LoRA checkpoints only: base weights (default lerobot/pi05_base)
+  # Sim steps per policy action. The sim runs at 50 Hz; the dataset says 30 fps but may really be one frame
+  # per sim step (organisers' teleop config: step_hz 50, record stride 1). Settle it with sim/replay_check.py.
+  action_repeat: 1
 
 # Where each policy input is in the sim's observation (obs['policy'] merged with obs['embodiment_general_obs']).
 # A name may be a prefix of the real key. These are best guesses: run sim/check_sim.sh and fix them if needed.
@@ -24,10 +27,10 @@ obs_keys:
   observation.images.right_hand_camera_rgb: right_hand_camera_rgb
   observation.state: joint_pos       # all 77 joint positions; the server picks the 16 the model was trained on
 
-episodes: 1                          # leaderboard uses 20
+episodes: 1                          # leaderboard uses 20 (the submission image runs EPISODES=20)
 
-stall:                               # only logged: arms barely moving for window_steps sim steps
-  window_steps: 150                  # 5 s at 30 Hz
+stall:                               # only logged: arms barely moving for window_steps policy actions
+  window_steps: 150                  # 3 s of sim time at 50 Hz (x action_repeat)
   joint_eps: 0.005
 
 ipc:
@@ -42,3 +45,11 @@ env_cfg:
   scene_backend: local
   task_backend: local
   enable_full_local_scene: true
+  # the rest as in the organisers' configs/evaluation/chamber_policy_template.yml
+  physics_backend: physx
+  device: cpu
+  num_envs: 1
+  rl: null
+  sources: []
+  object_projects: []
+  # anything not set here gets the organisers' eval-client defaults (ENV_CFG_DEFAULTS in policy_server.py)

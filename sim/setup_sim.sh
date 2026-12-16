@@ -22,7 +22,7 @@ command -v docker >/dev/null || { echo "Docker is not installed"; exit 1; }
 command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found: install the NVIDIA driver"; exit 1; }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 docker info >/dev/null 2>&1 || { echo "Docker isn't running, or this user can't use it (try: sudo usermod -aG docker \$USER, then log in again)"; exit 1; }
-docker info 2>/dev/null | grep -qi nvidia || echo "WARNING: no NVIDIA runtime listed in 'docker info'; install the NVIDIA Container Toolkit if the GPU test below fails"
+grep -qi nvidia <<<"$(docker info 2>/dev/null)" || echo "WARNING: no NVIDIA runtime listed in 'docker info'; install the NVIDIA Container Toolkit if the GPU test below fails"
 
 if docker image inspect "$IMAGE" >/dev/null 2>&1; then
   echo "== image $IMAGE is already loaded, skipping download"

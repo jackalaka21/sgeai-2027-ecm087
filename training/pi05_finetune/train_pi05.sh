@@ -11,11 +11,11 @@
 #   SKIP_SMOKE=1 bash training/pi05_finetune/train_pi05.sh          # skip the smoke test
 set -uo pipefail
 
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit 1
 WS=${WS:-/workspace}
 PY=$WS/venv/bin/python
 TRAIN=$WS/venv/bin/lerobot-train
-export HF_HOME=$WS/hf_cache HF_HUB_ENABLE_HF_TRANSFER=1 TOKENIZERS_PARALLELISM=false
+export HF_HOME=$WS/hf_cache HF_XET_HIGH_PERFORMANCE=1 TOKENIZERS_PARALLELISM=false   # fast HF downloads (hf_transfer is retired)
 
 POLICY=${POLICY:-pi05_subtask}
 RUN=${RUN:-$([ "$POLICY" = pi05_subtask ] && echo pi05-run2-subtask || echo pi05-run1)}
@@ -26,7 +26,12 @@ OUT=$WS/outputs/$RUN
 STEPS=${STEPS:-30000}
 BATCH=${BATCH:-32}
 SAVE_FREQ=${SAVE_FREQ:-5000}
-WORKERS=${WORKERS:-8}
+# CPUs this pod may use (its cgroup quota; nproc shows the whole host). batch2 videos have a keyframe only
+# every 250 frames, so reading one frame costs ~0.5 s of CPU: give the data loader most of the CPUs.
+CPUS=$(awk '$1 != "max" {printf "%d", $1 / $2}' /sys/fs/cgroup/cpu.max 2>/dev/null)
+[ -n "$CPUS" ] || CPUS=$(awk '$1 > 0 {printf "%d", $1 / 100000}' /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null)
+[ -n "$CPUS" ] || CPUS=$(nproc)
+WORKERS=${WORKERS:-$(( CPUS - 2 > 12 ? 12 : (CPUS - 2 < 4 ? 4 : CPUS - 2) ))}
 HF_CKPT_REPO=${HF_CKPT_REPO:-sgeai-ecm087/ecm087-checkpoints}
 MEM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
 MODE=${MODE:-$([ "$MEM_MB" -ge 70000 ] && echo full || echo lora)}
@@ -34,7 +39,7 @@ LOG=$WS/outputs/$RUN.log
 mkdir -p "$WS/outputs"
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 
-log "=== $RUN: policy=$POLICY mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM_MB}MB ==="
+log "=== $RUN: policy=$POLICY mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM_MB}MB cpus=$CPUS workers=$WORKERS ==="
 
 # ---------------------------------------------------------------- 1. data
 if [ ! -f "$DATA/meta/ecm087_split.json" ]; then
@@ -79,12 +84,28 @@ fi
 # ---------------------------------------------------------------- 2. smoke test
 if [ "${SKIP_SMOKE:-0}" != 1 ] && [ ! -f "$OUT.smoke_ok" ]; then
   log "smoke test: 200 steps"
-  rm -rf "$OUT-smoke"
+  rm -rf "$OUT-smoke" "$OUT-smoke.log"
   if $TRAIN "${ARGS[@]}" --batch_size="$BATCH" --steps=200 --save_freq=200 --log_freq=20 \
-       --output_dir="$OUT-smoke" --job_name="$RUN-smoke" 2>&1 | tee -a "$LOG"; then
+       --output_dir="$OUT-smoke" --job_name="$RUN-smoke" 2>&1 | tee -a "$LOG" "$OUT-smoke.log"; then
     nvidia-smi --query-gpu=memory.used --format=csv,noheader | tee -a "$LOG"
+    # LeRobot's pi0.5 loader only PRINTS a warning if the pretrained weights fail to load, then trains
+    # from random weights. Stop here instead of wasting the run.
+    if ! grep -q "All keys loaded successfully" "$OUT-smoke.log"; then
+      log "smoke test FAILED: the pi0.5 pretrained weights did NOT load (see 'Missing keys' / 'Could not load' above)"; exit 1
+    fi
+    if grep -q -E "loss:(nan|inf)" "$OUT-smoke.log"; then
+      log "smoke test FAILED: the loss became NaN/inf"; exit 1
+    fi
+    # mean step time from LeRobot's log lines, skipping the first (start-up)
+    read -r UPDT_S DATA_S < <(grep -o -E "updt_s:[0-9.]+ data_s:[0-9.]+" "$OUT-smoke.log" | tail -n +2 |
+        awk -F'[: ]' '{u += $2; d += $4; n++} END {if (n) printf "%.2f %.2f\n", u / n, d / n; else print "0 0"}')
+    log "smoke test step time: ${UPDT_S}s training + ${DATA_S}s waiting for data -> about" \
+        "$(awk -v u="$UPDT_S" -v d="$DATA_S" -v n="$STEPS" 'BEGIN {printf "%.0f", n * (u + d) / 3600}') h for $STEPS steps"
+    if awk -v u="$UPDT_S" -v d="$DATA_S" 'BEGIN {exit !(d > 0.25 * u)}'; then
+      log "WARNING: the GPU waits for data ${DATA_S}s per step. Fix before the full run: WORKERS=<more than $WORKERS> if the pod has spare CPUs"
+    fi
     touch "$OUT.smoke_ok"; rm -rf "$OUT-smoke"
-    log "smoke test OK (check loss went down and the step time above)"
+    log "smoke test OK: weights loaded, loss finite (check that it went down above)"
   else
     log "smoke test FAILED: see $LOG (OOM -> BATCH=16 or MODE=lora)"; exit 1
   fi

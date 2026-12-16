@@ -57,20 +57,32 @@ docs/                       reading list
 |---|---|
 | `setup_sim.sh` | **Run once.** Downloads the organisers' sim image from Hugging Face (16 GB), checks its checksum, loads it into Docker (~53 GB) and checks the GPU works inside it |
 | `run_sim.sh` | **Starts the organisers' sim, unchanged**, with the flags from their deployment doc. It waits for a policy on `127.0.0.1:50000` and writes the score to `sim/eval_result/chamber_service_metrics.json` when the policy disconnects |
-| `check_sim.sh` / `check_sim.py` | Connection test (no model): connects, resets once, prints every observation key and shape, and saves the camera images. `check_sim.sh` runs it inside the sim container |
-| `setup_policy_env.sh` | **Run once.** Python env for the policy server in `~/ecm087-venv`: PyTorch for CUDA 12.8 (the 5060 Ti needs it), LeRobot 0.6.1 and our plugin, plus a GPU test |
+| `build_policy.sh` | Builds our **policy image** (`Dockerfile`): Python 3.12, PyTorch for CUDA 12.8 (the 5060 Ti needs it), LeRobot 0.6.1, our plugin. `build_policy.sh` = the dev image `ecm087-policy:dev` (no model, **run once**). `build_policy.sh submit <type> <checkpoint> [n_action_steps] [tag]` = a **submission image** with the checkpoint and the PaliGemma tokenizer inside; it runs offline and checks at build time that everything loads with no internet |
+| `run_policy.sh` | Runs our code in the dev image next to the running sim, with this repo mounted (no args = `policy_server.py`). `run_policy.sh --image <submission image>` runs a submission image exactly as built, for 1 episode |
+| `check_sim.sh` / `check_sim.py` | Connection test (no model): connects, resets once, prints every observation key and shape, and saves the camera images. Runs in the policy container, so if it works the policy can receive observations too |
+| `replay_check.sh` / `replay_check.py` | Timing test (no model): replays a demo's actions at 1 and 2 sim steps per frame and compares the arm joints with the demo. The winner is `model.action_repeat` in `deploy.yaml` (the sim runs at 50 Hz; the data says 30 fps) |
 | `policy_server.py` | **Our policy, driving the sim.** Loads a checkpoint (local folder or `hf://…`) with its saved pre/post-processors, feeds the 3 cameras + the state subset the model was trained on (16 of 77 for pi0.5), sends 20-dim actions, and for `pi05_subtask` keeps the Done memory (a subtask switch needs 3 of the last 5 re-plans; fixed-order earlier steps are filled in). Logs each re-plan (subtask, Done, inference ms, GPU memory) to `sim/eval_result/<run>/epNN.csv`. Supports `pi05_subtask`, `pi05`, `act` |
 | `deploy.yaml` | Server settings: policy type, checkpoint, task text, actions per re-plan, hysteresis, which sim observation key feeds each model input (`obs_keys`), IPC address |
-| `Dockerfile`, `requirements.txt` | The offline submission image (build with `docker build -f sim/Dockerfile .` from the repo root). The GitHub runner (`.github/workflows/build-docker.yml`) is too small for pi0.5, so build it on this PC |
+| `Dockerfile`, `requirements.txt`, `bake_model.py` | The policy image. `bake_model.py` puts the checkpoint and tokenizer into a submission image and checks them offline. The GitHub workflow (`.github/workflows/build-docker.yml`) builds the same image, but its runner is too small for pi0.5, so build pi0.5 images on this PC |
+
+**Why our policy runs in a container:** the sim sends its camera images as PyTorch tensors in shared memory. Their file handles come through a socket in the sim's temp folder, so a policy on the host can't receive them. `run_sim.sh` and `run_policy.sh` both use `/tmp/ecm087-ipc` as the temp folder (`TMPDIR`), and both containers run as root.
 
 **Running the sim (5060 Ti PC):**
 ```bash
-bash sim/setup_sim.sh      # once
-bash sim/run_sim.sh        # terminal 1: the sim (needs a display); wait until it's waiting for a policy
-bash sim/check_sim.sh      # terminal 2: connection test
-bash sim/setup_policy_env.sh && source ~/ecm087-venv/bin/activate     # once
-python sim/policy_server.py --policy-type act --n-action-steps 1 \
-    --checkpoint hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model   # terminal 2: official baseline ACT
+bash sim/setup_sim.sh       # once: the organisers' sim image
+bash sim/build_policy.sh    # once: our policy image ecm087-policy:dev (~10 GB; rebuild only if sim/requirements.txt changes)
+# The sim exits whenever a client disconnects, so start it again (terminal 1) before each step below.
+bash sim/run_sim.sh         # terminal 1: the sim (needs a display); wait until it's waiting for a policy
+bash sim/check_sim.sh       # terminal 2: connection test (observation names, camera images)
+bash sim/replay_check.sh    # terminal 2: timing test -> set model.action_repeat in sim/deploy.yaml
+bash sim/run_policy.sh      # terminal 2: our policy with sim/deploy.yaml (now: the official baseline ACT)
+bash sim/run_policy.sh python sim/policy_server.py --policy-type pi05_subtask --n-action-steps 25 --episodes 1 \
+    --checkpoint hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/005000/pretrained_model   # a pi0.5 checkpoint
+```
+**Submission image** (after `replay_check.sh` has set `action_repeat`, because `deploy.yaml` is baked in):
+```bash
+bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/030000/pretrained_model 25 v1
+bash sim/run_policy.sh --image ecm087-submission:v1    # test it as built (1 episode; the image runs EPISODES=20 by default)
 ```
 The sim image predates the leaderboard's 13-point scorer by one commit: its wipe score counts any 5 wipe contacts, while the leaderboard needs 5 different faces. Check wipes in the video rather than trusting that number.
 
@@ -210,7 +222,7 @@ docker load -i robofinals_ecm2027-chamber-service-1fd0e3ea9.tar.gz
 - **Don't `git pull` on the pod while `train_pi05.sh` is running**: bash reads the script as it goes, so changing it mid-run can break the run. Pull before (re)starting it.
 
 ## Open questions
-- Submission format and rules (step 0).
+- Submission format and rules (step 0). In particular: how the leaderboard runs a policy image next to its sim. Our image needs `--network=host` and **the sim's temp folder shared at the same path** (see "Why our policy runs in a container"), or it can't receive observations. Also: how many episodes the policy should run (`EPISODES`, default 20).
 - PaliGemma licence access on Hugging Face (`google/paligemma-3b-pt-224`): accept it now.
 - Does the sim image run on the RTX 5060 Ti (Blackwell)?
 - Mapping of the 77 state dims to joint names, for the state subset.

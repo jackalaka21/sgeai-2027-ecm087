@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Connection test, run inside the running sim container (started by sim/run_sim.sh, which mounts this repo
-# at /ecm087). Prints the observation keys and shapes and saves the camera images to sim/eval_result/.
+# Connection test (no model): from our policy container, connect to the running sim, reset once, print every
+# observation key and shape, and save the camera images to sim/eval_result/. Start the sim first
+# (bash sim/run_sim.sh in another terminal); it exits when this finishes, so start it again afterwards.
 set -euo pipefail
-docker ps --format '{{.Names}}' | grep -qx ecm087-sim || { echo "The sim isn't running: start it with bash sim/run_sim.sh"; exit 1; }
-exec docker exec -it -w /ecm087 ecm087-sim python sim/check_sim.py --config sim/deploy.yaml --out sim/eval_result "$@"
+cd "$(dirname "$0")/.."
+exec bash sim/run_policy.sh python sim/check_sim.py --config sim/deploy.yaml --out sim/eval_result "$@"

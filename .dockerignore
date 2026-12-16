@@ -1,0 +1,9 @@
+# The policy image (sim/Dockerfile) needs only sim/ and lerobot_plugin/: keep everything else (venvs,
+# datasets, eval logs and videos) out of the build context.
+*
+!sim
+!lerobot_plugin
+sim/eval_result
+**/__pycache__
+**/*.egg-info
+**/build

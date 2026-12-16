@@ -2,10 +2,11 @@
 # Start the organisers' sim (unchanged) on the 5060 Ti PC. It then waits for a policy to connect on
 # 127.0.0.1:50000 (authkey 'lightwheel'). Leave it running, and in a second terminal run e.g.
 #   bash sim/check_sim.sh            # connection test: prints what the robot sees
-#   python sim/policy_server.py      # our policy
-# The repo is mounted in the container at /ecm087, so check_sim.sh can run inside it (see check_sim.py).
+#   bash sim/run_policy.sh           # our policy (sim/policy_server.py, in our policy container)
 # Stop with Ctrl-C. When the policy closes the connection, the sim writes the score to
 # sim/eval_result/chamber_service_metrics.json and exits.
+# Its temp folder is /tmp/ecm087-ipc on this PC (TMPDIR), shared with our policy container: the sim's camera
+# tensors reach the policy through a socket in there (see sim/run_policy.sh).
 #
 #   bash sim/run_sim.sh
 #   bash sim/run_sim.sh --some_extra_sim_flag   # extra flags go to the sim's env_server
@@ -20,7 +21,8 @@ docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "Image not loaded: run b
 [ -n "${DISPLAY:-}" ] || { echo "WARNING: DISPLAY is not set; the sim needs a display. Using :0"; export DISPLAY=:0; }
 command -v xhost >/dev/null && xhost +local: >/dev/null 2>&1 || true   # let the container draw on this display
 
-mkdir -p sim/eval_result
+IPC_DIR=/tmp/ecm087-ipc   # shared with sim/run_policy.sh
+mkdir -p sim/eval_result "$IPC_DIR"
 X_AUTH=()
 [ -n "${XAUTHORITY:-}" ] && [ -f "$XAUTHORITY" ] && X_AUTH=(-e XAUTHORITY=/tmp/.Xauthority -v "$XAUTHORITY:/tmp/.Xauthority:ro")
 
@@ -31,8 +33,8 @@ exec docker run --rm -it --name ecm087-sim \
   --ulimit memlock=-1 --ulimit stack=67108864 \
   -e DISPLAY="$DISPLAY" -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw ${X_AUTH[@]+"${X_AUTH[@]}"} \
+  -e TMPDIR="$IPC_DIR" -v "$IPC_DIR:$IPC_DIR" \
   -v "$PWD/sim/eval_result:/workspace/eval_result" \
-  -v "$PWD:/ecm087" \
   -w /workspace/robofinals \
   "$IMAGE" \
   bash scripts/run_eval_env.sh --eval_metrics_path=/workspace/eval_result/chamber_service_metrics.json "$@"

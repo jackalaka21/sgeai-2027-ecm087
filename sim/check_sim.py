@@ -2,17 +2,14 @@
 
 Run while `bash sim/run_sim.sh` is waiting in another terminal (same PC):
 
-    bash sim/check_sim.sh          # runs this script INSIDE the sim container (recommended)
-    python sim/check_sim.py        # runs it on the host
-
-Why inside: the sim sends camera tensors through PyTorch shared memory, which hands them over via a
-socket file in /tmp. The container has its own /tmp, so a client on the host may fail to receive them.
+    bash sim/check_sim.sh          # runs this in our policy container (sim/run_policy.sh)
 
 It prints the metadata (action size, control rate) and every observation key with its shape, and saves
 one image per camera to sim/eval_result/. Those key names are what sim/policy_server.py has to read.
 Closing the connection makes the sim write sim/eval_result/chamber_service_metrics.json and exit.
 
-Needs: python with torch, numpy, pyyaml (pillow optional, for the images). No model is loaded.
+No model is loaded. It uses the same IPC client, in the same container, as sim/policy_server.py: if this
+receives an observation, the policy can too.
 """
 
 from __future__ import annotations
@@ -25,7 +22,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from policy_server import RemoteEnv  # noqa: E402  (same IPC client our policy uses)
+from policy_server import RemoteEnv, full_env_cfg  # noqa: E402  (same IPC client our policy uses)
 
 
 def walk(obj, prefix=""):
@@ -80,7 +77,7 @@ def main() -> int:
     print(f"connecting to the sim at {host}:{port} ...")
     env = RemoteEnv.make(address=(host, port), authkey=key)
     try:
-        meta = env.attach(cfg["env_cfg"])
+        meta = env.attach(full_env_cfg(cfg["env_cfg"]))
         print("metadata:", meta)
         obs, _ = env.reset()
         print("\nobservation after reset:")

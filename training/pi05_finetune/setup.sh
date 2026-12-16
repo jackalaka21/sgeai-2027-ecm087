@@ -38,13 +38,15 @@ export PATH="$HOME/.local/bin:$PATH"
 
 echo "== python env ($VENV, Python 3.12) =="
 [ -x "$VENV/bin/python" ] || uv venv "$VENV" --python 3.12
-uv pip install --python "$VENV/bin/python" -q torch torchvision --index-url "$TORCH_INDEX"
+# Pinned to the newest torch LeRobot 0.6.1 accepts (<2.12). Unpinned, a newer torch from TORCH_INDEX would be
+# replaced by the next command with PyPI's 2.11, a CUDA 13 build that needs a newer driver than most pods have.
+uv pip install --python "$VENV/bin/python" -q torch==2.11.0 torchvision==0.26.0 --index-url "$TORCH_INDEX"
 uv pip install --python "$VENV/bin/python" -q "lerobot[pi,dataset,training,peft]==0.6.1" \
-    "av>=15,<16" "packaging>=24.2,<26" hf_transfer h5py pandas
+    "av>=15,<16" "packaging>=24.2,<26" h5py pandas
 # our pi05_subtask policy (LeRobot plugin, found automatically by lerobot-train)
 uv pip install --python "$VENV/bin/python" -q --no-deps -e lerobot_plugin/lerobot_policy_pi05_subtask
 "$VENV/bin/python" -c "import torch, lerobot; from importlib.metadata import version as v; \
-print('torch', torch.__version__, '| lerobot', v('lerobot')); \
+print('torch', torch.__version__, '(CUDA', torch.version.cuda, ') | lerobot', v('lerobot')); \
 assert torch.cuda.is_available(), 'torch cannot see the GPU: driver too old for cu128? retry with TORCH_INDEX=https://download.pytorch.org/whl/cu126'; \
 x = torch.randn(256, 256, device='cuda', dtype=torch.bfloat16); print('GPU matmul ok:', (x @ x).shape, torch.cuda.get_device_name())"
 

@@ -1,8 +1,9 @@
-huggingface_hub>=0.25.0
-hf_transfer
-lerobot[dataset]==0.6.1
-av>=15.0.0,<16.0.0
-packaging>=24.2,<26.0
-h5py>=3.10.0
-numpy>=1.26.0
+# Policy image (sim/Dockerfile). Installed after torch==2.11.0 / torchvision==0.26.0 from the CUDA 12.8 index.
+# pi: pi0.5 (transformers) | peft: LoRA checkpoints | dataset: pandas + pyarrow, used by sim/replay_check.py
+lerobot[pi,peft,dataset]==0.6.1
+# LeRobot 0.6.1 needs these pins (README, conventions)
+av>=15,<16
+packaging>=24.2,<26
 pyyaml>=6.0
+# sim/check_sim.py saves the camera images
+pillow

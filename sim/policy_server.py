@@ -1,10 +1,12 @@
 """ECM-087 policy server: drives the organisers' sim with our LeRobot policy over the sim's IPC protocol.
+It runs in our policy container: sim/run_policy.sh on the 5060 Ti PC, and as the submission image's command.
 
     bash sim/run_sim.sh                                   # terminal 1: the sim, waits on 127.0.0.1:50000
-    python sim/policy_server.py                           # terminal 2: settings from sim/deploy.yaml
-    python sim/policy_server.py --policy-type act --n-action-steps 1 \
+    bash sim/run_policy.sh                                # terminal 2: this script, settings from sim/deploy.yaml
+    bash sim/run_policy.sh python sim/policy_server.py --policy-type act --n-action-steps 1 \
         --checkpoint hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model   # official baseline
-    python sim/policy_server.py --checkpoint hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/005000/pretrained_model --episodes 1
+    bash sim/run_policy.sh python sim/policy_server.py --policy-type pi05_subtask --n-action-steps 25 \
+        --checkpoint hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/005000/pretrained_model --episodes 1
 
 Per episode:
     reset -> loop { when the action queue is empty: build the frame (3 cameras, state subset, prompt),
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import multiprocessing
 import os
 import sys
@@ -52,10 +55,42 @@ STATE_IDX_16 = [50, 53, 55, 57, 59, 61, 63,   # left arm joints 1-7
 ARM_STATE_DIMS = 14                           # first 14 of the subset: used for stall detection
 QUAT_SLICES = (slice(3, 7), slice(10, 14))    # wxyz of the left / right hand pose in the 20-dim action
 GRIPPER_DIMS = (14, 15)                       # +-1 in the demos
+SIM_STEP_S = 4 / 200                          # Galbot-Mobile: physics dt 1/200 s x decimation 4 = 50 Hz control
+
+# Settings the organisers' eval client (robofinals/applications/eval/entrypoints/policy.py) always sends on
+# attach. The sim reads them as attributes, so leaving one out can crash it or switch features off
+# (e.g. replay_cfgs.add_camera_to_observation). deploy.yaml's env_cfg is applied on top.
+ENV_CFG_DEFAULTS: dict[str, Any] = {
+    "scene_backend": "robocasa", "task_backend": "robocasa",
+    "device": "cuda:0", "robot_scale": 1.0, "first_person_view": False,
+    "disable_fabric": False, "num_envs": 1, "usd_simplify": False,
+    "video": False, "for_rl": False, "variant": "Visual",
+    "concatenate_terms": False, "distributed": False, "physics_backend": None,
+    "seed": 42, "sources": None, "object_projects": None,
+    "execute_mode": "eval", "replay_cfgs": {"add_camera_to_observation": True},
+    "enable_full_local_scene": False,
+}
+
+
+def full_env_cfg(env_cfg: dict[str, Any] | None) -> dict[str, Any]:
+    return {**ENV_CFG_DEFAULTS, **(env_cfg or {})}
 
 
 # ----------------------------------------------------------------------------- IPC client (proxy.py)
 EXPOSED_METHODS = ("attach", "reset", "step", "get_metadata", "close")
+TRANSPORT_HINT = (
+    "could not receive the sim's observation. The sim sends PyTorch tensors, whose shared-memory file handles "
+    "come through a socket in the sim's temp folder, so this process must see that folder at the same path and "
+    "run as root like the sim. Start the sim with sim/run_sim.sh and this with sim/run_policy.sh: both use "
+    "/tmp/ecm087-ipc as TMPDIR.")
+
+
+def _receiving(call, *args):
+    """Run an IPC call; turn the cryptic error of a failed tensor hand-over into an explanation."""
+    try:
+        return call(*args)
+    except (FileNotFoundError, PermissionError, ConnectionRefusedError) as e:
+        raise RuntimeError(f"{TRANSPORT_HINT} ({type(e).__name__}: {e})") from e
 
 
 def _tensors_to_cpu(obj: Any) -> Any:
@@ -100,13 +135,13 @@ class RemoteEnv:
         return metadata
 
     def reset(self, seed=None):
-        result = self._svc.reset(seed)
+        result = _receiving(self._svc.reset, seed)
         if isinstance(result, tuple) and len(result) == 2:
             return result
         return result, {}
 
     def step(self, action):
-        result = self._svc.step(_tensors_to_cpu(action))
+        result = _receiving(self._svc.step, _tensors_to_cpu(action))
         if not isinstance(result, (tuple, list)) or len(result) < 5:
             raise RuntimeError("environment service returned an invalid transition")
         observation, _reward, terminated, truncated, _info = result[:5]
@@ -142,6 +177,28 @@ def policy_class(policy_type: str):
     raise ValueError(f"policy_type must be pi05_subtask, pi05 or act, got {policy_type!r}")
 
 
+def checked_from_pretrained(cls, path, policy_type: str, **kwargs):
+    """from_pretrained that fails loudly if the weights didn't load.
+
+    LeRobot's pi0.5 loader catches its own loading errors, prints a warning and returns a randomly
+    initialised model; this turns that into an error. ACT is loaded with strict=True for the same reason.
+    """
+    import contextlib
+    import io
+
+    if policy_type == "act":
+        return cls.from_pretrained(path, strict=True, **kwargs)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        policy = cls.from_pretrained(path, **kwargs)
+    out = buf.getvalue()
+    print(out, end="")
+    if "All keys loaded successfully" not in out:
+        raise RuntimeError(f"the pi0.5 weights did NOT load from {path} (messages above). "
+                           "Refusing to run a randomly initialised model.")
+    return policy
+
+
 def load_policy(policy_type: str, ckpt: Path, device: torch.device, n_action_steps: int | None,
                 lora_base: str | None):
     """Load the policy and the pre/post-processors saved with it (normalisation, tokenizer, prompt)."""
@@ -149,6 +206,10 @@ def load_policy(policy_type: str, ckpt: Path, device: torch.device, n_action_ste
     from lerobot.policies.factory import make_pre_post_processors
 
     cls = policy_class(policy_type)
+    saved_type = json.loads((ckpt / "config.json").read_text()).get("type")
+    if saved_type != policy_type:
+        raise ValueError(f"{ckpt} holds a {saved_type!r} policy, but policy_type is {policy_type!r}: "
+                         "set --policy-type (or model.policy_type in sim/deploy.yaml) to match")
     if (ckpt / "adapter_config.json").exists():
         # LoRA checkpoint: the adapter names a base folder on the training pod, which doesn't exist here.
         from peft import PeftModel
@@ -156,10 +217,10 @@ def load_policy(policy_type: str, ckpt: Path, device: torch.device, n_action_ste
         cfg = PreTrainedConfig.from_pretrained(ckpt)
         base = lora_base or "lerobot/pi05_base"
         print(f"[policy] LoRA checkpoint: base weights from {base}, adapter from {ckpt}")
-        policy = cls.from_pretrained(base, config=cfg)
+        policy = checked_from_pretrained(cls, base, policy_type, config=cfg)
         policy = PeftModel.from_pretrained(policy, str(ckpt)).merge_and_unload()
     else:
-        policy = cls.from_pretrained(ckpt)
+        policy = checked_from_pretrained(cls, ckpt, policy_type)
     if n_action_steps:
         policy.config.n_action_steps = min(int(n_action_steps), policy.config.chunk_size)
     policy.to(device).eval()
@@ -173,9 +234,18 @@ def load_policy(policy_type: str, ckpt: Path, device: torch.device, n_action_ste
 
 # ----------------------------------------------------------------------------- observation -> frame
 def flat_obs(obs: dict[str, Any]) -> dict[str, Any]:
-    """obs['policy'] merged with obs['embodiment_general_obs'] (as the organisers' BasePolicy.encode_obs does)."""
-    out = dict(obs.get("policy", obs))
-    out.update(obs.get("embodiment_general_obs", {}) or {})
+    """One flat dict of observations, built like the organisers' LeRobot exporter (flatten_obs_for_lerobot),
+    which produced the training data: obs['policy'] with its 'camera_obs' sub-dict unpacked, then
+    obs['embodiment_general_obs'] for keys not already present."""
+    pol = obs.get("policy", obs)
+    out = dict(pol) if isinstance(pol, dict) else {}
+    cams = out.pop("camera_obs", None)
+    if isinstance(cams, dict):
+        out.update(cams)
+    gen = obs.get("embodiment_general_obs")
+    if isinstance(gen, dict):
+        for k, v in gen.items():
+            out.setdefault(k, v)
     return out
 
 
@@ -196,9 +266,12 @@ def to_image(x: Any, hw: tuple[int, int] | None) -> torch.Tensor:
         t = t[0]
     if t.shape[-1] in (3, 4):
         t = t[..., :3].permute(2, 0, 1)
-    t = t.float()
-    if t.max() > 1.5:
-        t = t / 255.0
+    if t.dtype == torch.uint8:
+        t = t.float() / 255.0
+    else:  # the exporter stored np.clip(img, 0, 255).astype(uint8): the sim gives 0-255 floats
+        t = t.float()
+        if t.max() > 1.5:
+            t = t.clamp(0, 255).floor() / 255.0
     if hw and tuple(t.shape[-2:]) != tuple(hw):
         t = torch.nn.functional.interpolate(t[None], size=hw, mode="bilinear", align_corners=False)[0]
     return t.contiguous()
@@ -267,7 +340,9 @@ class DoneTracker:
     def __init__(self, votes: int = 3):
         self.k = max(1, int(votes))
         self.window: deque = deque(maxlen=2 * self.k - 1)
-        self.current: int | None = None
+        # every training episode (899 of 899) starts in 'open the lid' with nothing done, so start there too:
+        # then even the first switch needs `votes` agreeing re-plans, and one bad first guess can't fill Done
+        self.current: int = LINEAR_START[0]
         self.done: list[int] = []
 
     def _implied(self, cur: int) -> list[int]:
@@ -280,14 +355,11 @@ class DoneTracker:
         from lerobot_policy_pi05_subtask.subtasks import update_done
 
         self.window.append(pred)
-        if self.current is None:
-            self.current = pred
-        elif pred != self.current and self.window.count(pred) >= self.k:
-            self.done = update_done(self.done, self.current, pred)
-            self.current = pred
-            self.window.clear()
-        else:
+        if pred == self.current or self.window.count(pred) < self.k:
             return False
+        self.done = update_done(self.done, self.current, pred)
+        self.current = pred
+        self.window.clear()
         # same order as training's Done list: fixed-order start, then wipes as they happened, then install
         have = set(self.done) | set(self._implied(self.current))
         self.done = ([i for i in LINEAR_START if i in have] + [i for i in self.done if i in WIPES]
@@ -304,9 +376,12 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> 
     snap = bool(m.get("snap_grippers", True))
     stall_window = int(cfg.get("stall", {}).get("window_steps", 150))
     stall_eps = float(cfg.get("stall", {}).get("joint_eps", 0.005))
+    repeat = max(1, int(m.get("action_repeat", 1)))   # sim steps per policy action (see deploy.yaml)
 
     policy.reset()
     tracker = DoneTracker(m.get("hysteresis", 3))
+    if is_subtask:
+        print(f"[ep {ep}]    0.0s  start: {SUBTASKS[tracker.current]}")
     queue: deque = deque()
     arm_hist: deque = deque(maxlen=stall_window)
     obs, _ = env.reset()
@@ -333,26 +408,29 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> 
                 if is_subtask:
                     p = int(policy.last_subtask[0])
                     if tracker.update(p):
-                        print(f"[ep {ep}] {step / 30:6.1f}s  -> {SUBTASKS[tracker.current]}  "
+                        print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  -> {SUBTASKS[tracker.current]}  "
                               f"(done: {', '.join(SUBTASKS[i] for i in tracker.done)})")
                     pred, conf = SUBTASKS[p], SUBTASKS[tracker.current]
-                log.writerow([step, f"{step / 30:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
+                log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
                               f"{ms:.0f}", f"{mem:.2f}"])
 
             action = fix_action(queue.popleft(), snap)
-            obs, terminated, truncated = env.step(action[None])
-            step += 1
+            for _ in range(repeat):
+                obs, terminated, truncated = env.step(action[None])
+                step += 1
+                if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
+                    break
 
             st = torch.as_tensor(flat_obs(obs)[find_key(flat_obs(obs), cfg["obs_keys"]["observation.state"])]).reshape(-1)
             arm = (st[STATE_IDX_16[:ARM_STATE_DIMS]] if st.shape[0] == 77 else st[:ARM_STATE_DIMS]).numpy()
             arm_hist.append(arm)
             if len(arm_hist) == stall_window and np.abs(arm_hist[-1] - arm_hist[0]).max() < stall_eps:
-                print(f"[ep {ep}] {step / 30:6.1f}s  arms still for {stall_window / 30:.0f}s (logged only)")
+                print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  arms still for {stall_window * repeat * SIM_STEP_S:.0f}s (logged only)")
                 arm_hist.clear()
 
             if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
                 how = "terminated (task finished)" if bool(np.asarray(terminated).any()) else "truncated (900 s timeout)"
-                print(f"[ep {ep}] ended at {step / 30:.0f}s sim time, {time.time() - t_ep:.0f}s wall time: {how}")
+                print(f"[ep {ep}] ended at {step * SIM_STEP_S:.0f}s sim time, {time.time() - t_ep:.0f}s wall time: {how}")
                 break
     print(f"[ep {ep}] log: {log_path}")
 
@@ -381,13 +459,14 @@ def main() -> int:
 
     print(f"[policy] loading {m['policy_type']} from {ckpt} on {device}")
     policy, pre, post = load_policy(m["policy_type"], ckpt, device, m.get("n_action_steps"), m.get("lora_base"))
-    print(f"[policy] chunk {policy.config.chunk_size}, executing {policy.config.n_action_steps} actions per re-plan")
+    print(f"[policy] chunk {policy.config.chunk_size}, executing {policy.config.n_action_steps} actions per re-plan, "
+          f"each held for {max(1, int(m.get('action_repeat', 1)))} sim step(s)")
 
     ipc = cfg["ipc"]
     print(f"[policy] connecting to the sim at {ipc['host']}:{ipc['port']}")
     env = RemoteEnv.make(address=(ipc["host"], int(ipc["port"])), authkey=str(ipc["authkey"]).encode())
     try:
-        meta = env.attach(cfg["env_cfg"])
+        meta = env.attach(full_env_cfg(cfg["env_cfg"]))
         print(f"[policy] attached: {meta}")
         if 20 not in (env.accepted_action_dims or []):
             raise RuntimeError(f"the sim does not accept 20-dim actions: {env.accepted_action_dims}")
