@@ -182,8 +182,10 @@ def main() -> None:
     # 3. merge (episode_index follows the order of `keep`)
     if args.out.exists():
         shutil.rmtree(args.out)
+    # one mp4 per episode: batch2 is encoded differently (High 4:4:4, no B-frames, ~8x bitrate) from
+    # batch1/3/4, and LeRobot's stream-copy concatenation crashes when it joins the two kinds
     aggregate_datasets(repo_ids=[f"local/{b}_{e}" for b, e, _ in keep], aggr_repo_id=args.repo_id,
-                       roots=[d for _, _, d in keep], aggr_root=args.out)
+                       roots=[d for _, _, d in keep], aggr_root=args.out, concatenate_videos=False)
 
     # 4. state subset, 5. stats
     apply_state_subset(args.out)

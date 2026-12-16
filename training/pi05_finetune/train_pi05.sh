@@ -97,7 +97,9 @@ uploader() {
       [ -d "$ck/pretrained_model" ] || continue
       step=$(basename "$ck"); marker="$ck/.uploaded"
       [ -f "$marker" ] && continue
-      sleep 60   # let the save finish
+      # LeRobot repoints checkpoints/last only after a save has fully finished
+      last=$(basename "$(readlink -f "$OUT/checkpoints/last" 2>/dev/null)" 2>/dev/null)
+      [[ "$last" =~ ^[0-9]+$ && "$step" =~ ^[0-9]+$ ]] && [ "$((10#$last))" -ge "$((10#$step))" ] || continue
       if $PY -c "
 from huggingface_hub import HfApi, create_repo
 create_repo('$HF_CKPT_REPO', private=True, exist_ok=True)
@@ -105,11 +107,12 @@ HfApi().upload_folder(repo_id='$HF_CKPT_REPO', folder_path='$ck/pretrained_model
     path_in_repo='$RUN/$step/pretrained_model', commit_message='$RUN step $step')
 "; then
         touch "$marker"; log "uploaded checkpoint $step -> $HF_CKPT_REPO/$RUN/$step"
-        # keep only the newest checkpoint on disk (needed to resume); older ones are safe on HF
-        latest=$(ls -d "$OUT"/checkpoints/[0-9]* | sort | tail -1)
+        # keep only the checkpoint 'last' points to (needed to resume); older ones are safe on HF
+        keep=$(readlink -f "$OUT/checkpoints/last")
         for old in "$OUT"/checkpoints/[0-9]*; do
-          [ "$old" != "$latest" ] && [ -f "$old/.uploaded" ] && rm -rf "$old"
+          [ "$(readlink -f "$old")" != "$keep" ] && [ -f "$old/.uploaded" ] && rm -rf "$old"
         done
+        log "disk: $(df -h "$WS" | awk 'NR==2{print $3" used, "$4" free"}')"
       else
         log "upload of $step failed, will retry"
       fi

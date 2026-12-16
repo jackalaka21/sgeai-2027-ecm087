@@ -28,7 +28,7 @@ def main() -> None:
     ap.add_argument("--base", default="lerobot/pi05_base")
     args = ap.parse_args()
 
-    src = Path(snapshot_download(args.base))
+    src = Path(args.base) if Path(args.base).is_dir() else Path(snapshot_download(args.base))
     args.out.mkdir(parents=True, exist_ok=True)
     for f in src.glob("*.safetensors"):
         if not f.name.startswith("policy_"):  # weights only; processor state files are ours

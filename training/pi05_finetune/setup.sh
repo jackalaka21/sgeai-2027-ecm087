@@ -26,11 +26,13 @@ echo "== GPU =="
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 MEM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
 if [ "$MEM_MB" -lt 70000 ]; then echo "NOTE: <80 GB GPU -> train_pi05.sh will use MODE=lora"; fi
-df -h "$WS" | tail -1
+mkdir -p "$WS"; df -h "$WS" | tail -1
+FREE_GB=$(df -BG --output=avail "$WS" | tail -1 | tr -dc 0-9)
+[ "$FREE_GB" -ge 250 ] || echo "WARNING: only ${FREE_GB} GB free in $WS; data prep peaks at ~210 GB (set Container Disk = 300 GB)"
 
 echo "== system packages =="
-if ! command -v ffmpeg >/dev/null; then apt-get update -qq && apt-get install -y -qq ffmpeg tmux jq >/dev/null; fi
-command -v jq >/dev/null || apt-get install -y -qq jq >/dev/null
+MISSING=""; for c in ffmpeg tmux jq git curl; do command -v $c >/dev/null || MISSING="$MISSING $c"; done
+if [ -n "$MISSING" ]; then echo "installing:$MISSING"; apt-get update -qq && apt-get install -y -qq $MISSING >/dev/null; fi
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 
@@ -42,7 +44,9 @@ uv pip install --python "$VENV/bin/python" -q "lerobot[pi,dataset,training,peft]
 # our pi05_subtask policy (LeRobot plugin, found automatically by lerobot-train)
 uv pip install --python "$VENV/bin/python" -q --no-deps -e lerobot_plugin/lerobot_policy_pi05_subtask
 "$VENV/bin/python" -c "import torch, lerobot; from importlib.metadata import version as v; \
-print('torch', torch.__version__, 'cuda ok:', torch.cuda.is_available(), '| lerobot', v('lerobot'))"
+print('torch', torch.__version__, '| lerobot', v('lerobot')); \
+assert torch.cuda.is_available(), 'torch cannot see the GPU: driver too old for cu128? retry with TORCH_INDEX=https://download.pytorch.org/whl/cu126'; \
+x = torch.randn(256, 256, device='cuda', dtype=torch.bfloat16); print('GPU matmul ok:', (x @ x).shape, torch.cuda.get_device_name())"
 
 echo "== Hugging Face access =="
 : "${HF_TOKEN:?set HF_TOKEN (write token with sgeai-ecm087 access) in the pod environment}"
