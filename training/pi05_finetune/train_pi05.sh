@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pi0.5 fine-tuning on RunPod: data prep (if needed) -> 200-step smoke test -> full run.
-# Checkpoints are uploaded to HF as they appear; old local optimizer states are pruned.
+# Checkpoints are uploaded to HF as they appear; once uploaded, all but the newest are deleted locally.
 # Re-running resumes: data prep is skipped if done, and the full run continues from the last checkpoint.
 #
 #   tmux new -s train
@@ -105,10 +105,10 @@ HfApi().upload_folder(repo_id='$HF_CKPT_REPO', folder_path='$ck/pretrained_model
     path_in_repo='$RUN/$step/pretrained_model', commit_message='$RUN step $step')
 "; then
         touch "$marker"; log "uploaded checkpoint $step -> $HF_CKPT_REPO/$RUN/$step"
-        # keep optimizer state only for the newest checkpoint (needed to resume)
+        # keep only the newest checkpoint on disk (needed to resume); older ones are safe on HF
         latest=$(ls -d "$OUT"/checkpoints/[0-9]* | sort | tail -1)
         for old in "$OUT"/checkpoints/[0-9]*; do
-          [ "$old" != "$latest" ] && rm -rf "$old/training_state"
+          [ "$old" != "$latest" ] && [ -f "$old/.uploaded" ] && rm -rf "$old"
         done
       else
         log "upload of $step failed, will retry"

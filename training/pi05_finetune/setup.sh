@@ -2,7 +2,13 @@
 # One-time setup of a RunPod GPU pod for pi0.5 training (re-run after a pod restart is harmless).
 #
 # Pod:   1x A100 80GB (40GB works with LoRA), any RunPod PyTorch/CUDA template,
-#        network volume >= 300 GB mounted at /workspace (raw + merged videos are ~90 GB each).
+#        Secure Cloud, Container Disk = 300 GB, Volume Disk = 0, no network volume.
+#        Disk use: raw + merged videos ~90 GB each during data prep (raw is deleted afterwards),
+#        venv + caches + pi05_base ~30 GB, newest checkpoint + optimizer state ~50 GB (older ones
+#        are deleted once uploaded to HF). Peak ~210 GB.
+# WARNING: the container disk is ERASED when the pod is stopped, not only when it is terminated.
+#        Do not press Stop mid-run. When done, wait for the last "uploaded checkpoint" log line, then Terminate.
+#        A new pod re-downloads the data (~1-2 h).
 # Secret: set HF_TOKEN (a WRITE token with access to the sgeai-ecm087 org) in the pod's env.
 #
 #   cd /workspace && git clone <this repo> sgeai-2027-ecm087 && cd sgeai-2027-ecm087
