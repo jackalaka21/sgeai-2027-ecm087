@@ -1,29 +1,39 @@
-# Runtime Deployment Config — Team ECM-087 Offline Policy Container
-# Verified against robofinals/distributed/proxy.py in rocochallenge/ecm2027_sim_track
+# Settings for sim/policy_server.py (our policy, driving the organisers' sim).
 
 model:
-  policy_type: act                       # Options: act | diffusion | smolvla
-  checkpoint_path: /app/checkpoints/model
-  temporal_ensemble_coeff: 0.02          # Used by ACT; ignored by diffusion/smolvla
-  task_instruction: >-
-    Perform semiconductor chamber preventive maintenance: open chamber lid,
-    remove old disk, place old disk in box, wipe chamber interior,
-    install replacement disk, and close chamber lid.
+  # Now: the organisers' baseline ACT (public, 50k steps), to test the whole sim pipeline and get a reference score.
+  policy_type: act                   # pi05_subtask | pi05 | act
+  # local folder, or hf://<org>/<repo>/<subfolder> (downloads just that checkpoint; our private repo needs HF_TOKEN)
+  checkpoint: hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model
+  n_action_steps: 1                  # actions executed per re-plan; the baseline re-plans every step
+  # Later, pi0.5 (when the first checkpoint is on HF):
+  #   policy_type: pi05_subtask
+  #   checkpoint: hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/005000/pretrained_model
+  #   n_action_steps: 25             # chunk is 50; fewer = more reactive, slower in wall time
+  # pi0.5 only (ACT ignores it). Must be exactly the training data's task text, or the prompt won't match training.
+  task: Lift the chamber top, extract the large part, pack it into the box, wipe the chamber, unbox and place the replacement, then close and lock the chamber.
+  hysteresis: 3                      # pi05_subtask: a subtask switch needs this many of the last 5 re-plans (3 of 5)
+  snap_grippers: true                # demos only use gripper -1 / +1
+  lora_base: null                    # LoRA checkpoints only: base weights (default lerobot/pi05_base)
 
-recovery:
-  # Stall/deadlock escape: if joint norm changes < stall_joint_eps over 90 steps (~3s @ 30Hz),
-  # flush the action queue and apply a small arm perturbation to escape local deadlocks.
-  stall_window_steps: 90
-  stall_joint_eps: 0.005
-  perturb_std: 0.015
+# Where each policy input is in the sim's observation (obs['policy'] merged with obs['embodiment_general_obs']).
+# A name may be a prefix of the real key. These are best guesses: run sim/check_sim.sh and fix them if needed.
+obs_keys:
+  observation.images.first_person_camera_rgb: first_person_camera_rgb
+  observation.images.left_hand_camera_rgb: left_hand_camera_rgb
+  observation.images.right_hand_camera_rgb: right_hand_camera_rgb
+  observation.state: joint_pos       # all 77 joint positions; the server picks the 16 the model was trained on
+
+episodes: 1                          # leaderboard uses 20
+
+stall:                               # only logged: arms barely moving for window_steps sim steps
+  window_steps: 150                  # 5 s at 30 Hz
+  joint_eps: 0.005
 
 ipc:
   host: 127.0.0.1
   port: 50000
   authkey: lightwheel
-
-eval:
-  test_num: 20
 
 env_cfg:
   task: ChamberServiceTask
