@@ -3,7 +3,7 @@
 
 For each chosen episode, this downloads only the head-camera video from the LeRobot v3.0
 copy, takes the frames 1 s before, at, and 1 s after each of the 6 boundaries in
-labels/subtask_boundaries.csv, and saves a labelled 6x3 grid:
+dataset/labels/subtask_boundaries.csv, and saves a labelled 6x3 grid:
 
     qc/contact_sheets/<batch>__<episode>.jpg
 
@@ -17,9 +17,9 @@ in the order the official scorer would credit them, frames 1 s before / at / aft
 moment -> qc/wipe_sheets/. Check: in the middle frame, is the sponge on that face?
 
 Usage:
-    python scripts/qc_contact_sheets.py --n 30                  # 30 random episodes
-    python scripts/qc_contact_sheets.py --episodes ChamberServiceTask_1792826713062718
-    python scripts/qc_contact_sheets.py --wipe --n 10 --flagged 10 --keep
+    python data_processing/qc_contact_sheets.py --n 30                  # 30 random episodes
+    python data_processing/qc_contact_sheets.py --episodes ChamberServiceTask_1792826713062718
+    python data_processing/qc_contact_sheets.py --wipe --n 10 --flagged 10 --keep
 """
 from __future__ import annotations
 
@@ -112,7 +112,7 @@ def wipe_sheet(row: pd.Series, video: Path, out: Path, n_video: int) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--labels", type=Path, default=Path("labels/subtask_boundaries.csv"))
+    ap.add_argument("--labels", type=Path, default=Path("dataset/labels/subtask_boundaries.csv"))
     ap.add_argument("--out", type=Path, default=Path("qc/contact_sheets"))
     ap.add_argument("--videos", type=Path, default=Path("qc/_videos"), help="video cache (deleted unless --keep)")
     ap.add_argument("--n", type=int, default=30)

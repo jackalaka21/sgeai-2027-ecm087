@@ -2,7 +2,7 @@
 # Policy container does NOT require Isaac Sim; it connects to the simulator container via IPC.
 #
 # Build with BuildKit secret (so HF token is NEVER stored in image layers):
-#   DOCKER_BUILDKIT=1 docker build \
+#   DOCKER_BUILDKIT=1 docker build -f sim/Dockerfile \
 #     --secret id=hf_token,env=HF_TOKEN \
 #     --build-arg HF_MODEL_REPO=sgeai-ecm087/ecm087-checkpoints \
 #     --build-arg HF_SUBFOLDER=act-finetune-batch1-smoke/005000/pretrained_model \
@@ -16,7 +16,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 WORKDIR /app
 
 # Install runtime dependencies
-COPY requirements.txt /app/requirements.txt
+COPY sim/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 # Bake model weights into /app/checkpoints/model at build time
@@ -35,11 +35,10 @@ RUN --mount=type=secret,id=hf_token,required=false \
     shutil.rmtree(tmp)"
 
 # Copy policy code and deployment configs
-COPY configs/ /app/configs/
-COPY src/ /app/src/
+COPY sim/ /app/sim/
 
 # Enforce strict offline mode at runtime (competition disables internet access)
 ENV HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1
 
-CMD ["python", "src/policy_server.py", "--config", "configs/deploy.yaml"]
+CMD ["python", "sim/policy_server.py", "--config", "sim/deploy.yaml"]

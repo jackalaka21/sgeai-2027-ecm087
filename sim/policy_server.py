@@ -210,7 +210,7 @@ def build_lerobot_batch(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="ECM-087 Offline Policy IPC Runner")
-    parser.add_argument("--config", type=str, default="configs/deploy.yaml")
+    parser.add_argument("--config", type=str, default="sim/deploy.yaml")
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--ipc-host", type=str, default=None)
     parser.add_argument("--ipc-port", type=int, default=None)

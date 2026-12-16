@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Watchdog for overnight_states.sh. Every 30 s:
-#  - if any in-progress download (data_states/_tmp/<episode>/) has not grown for STALL_S seconds,
+#  - if any in-progress download (dataset/dataset_states/_tmp/<episode>/) has not grown for STALL_S seconds,
 #    kill the extractor; overnight_states.sh then starts a new round (finished episodes are skipped).
 #    The watchdog also cuts the 5-minute pause between rounds short.
 #  - if overnight_states.sh is no longer running but extraction is incomplete, relaunch it.
 #  Stops once all EXPECTED episodes are extracted and overnight logs "overnight done".
-#   nohup setsid bash scripts/watchdog_overnight.sh >/dev/null 2>&1 &
-#   tail -f data_states/watchdog.log
+#   nohup setsid bash data_processing/watchdog_overnight.sh >/dev/null 2>&1 &
+#   tail -f dataset/dataset_states/watchdog.log
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT=data_states
+OUT=dataset/dataset_states
 WLOG=$OUT/watchdog.log
 STALL_S=${STALL_S:-600}
 EXPECTED=${EXPECTED:-673}           # batch1 173 + batch3 200 + batch4 300
 log() { echo "[$(date '+%F %T')] $*" >> "$WLOG"; }
 count_done() { ls $OUT/batch1/*.npz $OUT/batch3/*.npz $OUT/batch4/*.npz 2>/dev/null | grep -vc '\.part\.npz'; }
-overnight_pid() { pgrep -f "bash scripts/overnight_states.sh" | head -1; }
-extract_pid() { pgrep -f "scripts/extract_states.py" | head -1; }
+overnight_pid() { pgrep -f "bash data_processing/overnight_states.sh" | head -1; }
+extract_pid() { pgrep -f "data_processing/extract_states.py" | head -1; }
 
 log "watchdog start (stall limit ${STALL_S}s)"
 while true; do
@@ -28,7 +28,7 @@ while true; do
     fi
     if [ "$done_n" -lt "$EXPECTED" ]; then
       log "overnight not running and only $done_n/$EXPECTED done -> relaunching"
-      nohup setsid bash scripts/overnight_states.sh >/dev/null 2>&1 &
+      nohup setsid bash data_processing/overnight_states.sh >/dev/null 2>&1 &
       sleep 60; continue
     fi
   fi

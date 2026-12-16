@@ -35,7 +35,7 @@ TARGET_SUFFIX = ";\nAction: "  # every subtask target ends with this; it also en
 
 
 def frame_labels(row: dict, T: int) -> np.ndarray:
-    """Subtask index for every LeRobot frame of one episode, from a labels/subtask_boundaries.csv row."""
+    """Subtask index for every LeRobot frame of one episode, from a dataset/labels/subtask_boundaries.csv row."""
     b = {k: int(float(row[k])) for k in ["t_open", "t_removed", "t_boxed", "t_sponge_pick", "t_wiped", "t_installed"]}
     lab = np.full(T, -1, dtype=np.int64)
     lab[: b["t_open"]] = 0

@@ -4,7 +4,7 @@ lerobot-train loads the pre/post-processors from --policy.pretrained_path. Point
 lerobot/pi05_base would bring pi05's own tokenizer step (no Done memory, no subtask targets), so we
 point it at this folder instead: same weights (symlinked), our config.json and processor files.
 
-    python scripts/make_pi05_subtask_base.py --out /workspace/pi05_subtask_base
+    python training/pi05_finetune/make_pi05_subtask_base.py --out /workspace/pi05_subtask_base
     lerobot-train --policy.type=pi05_subtask --policy.pretrained_path=/workspace/pi05_subtask_base ...
 """
 

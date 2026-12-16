@@ -11,7 +11,7 @@ lerobot_policy_pi05_subtask/subtasks.py), using LeRobot's per-frame task_index:
 
 Needs meta/ecm087_episodes.csv from prepare_pi05_dataset.py. Safe to re-run (it re-derives from the base task).
 
-    python scripts/add_subtask_prompts.py --root /workspace/data/ecm087_pi05
+    python training/pi05_finetune/add_subtask_prompts.py --root /workspace/data/ecm087_pi05
 """
 
 from __future__ import annotations
@@ -25,14 +25,14 @@ from pathlib import Path
 
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "lerobot_policy_pi05_subtask"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "lerobot_plugin" / "lerobot_policy_pi05_subtask"))
 from lerobot_policy_pi05_subtask.subtasks import SEP, SUBTASKS, frame_labels, frame_prompts, parse_task_string  # noqa: E402
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, required=True)
-    ap.add_argument("--labels", type=Path, default=Path("labels/subtask_boundaries.csv"))
+    ap.add_argument("--labels", type=Path, default=Path("dataset/labels/subtask_boundaries.csv"))
     args = ap.parse_args()
     meta = args.root / "meta"
 

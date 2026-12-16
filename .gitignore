@@ -27,6 +27,7 @@ wandb/
 .env
 .DS_Store
 Thumbs.db
-data_states/
+dataset/dataset_states/
 qc/
 *.egg-info/
+sim/eval_result/

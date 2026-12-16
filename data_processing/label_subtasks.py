@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Rule-based subtask boundaries from the simulator's ground-truth object states.
 
-Input : <states>/<batch>/<episode>.npz   (from scripts/extract_states.py)
-Output: labels/subtask_boundaries.csv    (one row per episode, committed to git)
+Input : <states>/<batch>/<episode>.npz   (from data_processing/extract_states.py)
+Output: dataset/labels/subtask_boundaries.csv    (one row per episode, committed to git)
         Frame indices are LeRobot v3.0 frame indices (see to_lerobot_frames) unless --hdf5-frames.
 
 Objects are found by role, not hard-coded positions:
@@ -321,8 +321,8 @@ def to_lerobot_frames(row: dict, h5_source_demo: str | None, h5_actions: np.ndar
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--states", type=Path, default=Path("data_states"))
-    ap.add_argument("--out", type=Path, default=Path("labels/subtask_boundaries.csv"))
+    ap.add_argument("--states", type=Path, default=Path("dataset/dataset_states"))
+    ap.add_argument("--out", type=Path, default=Path("dataset/labels/subtask_boundaries.csv"))
     ap.add_argument("--hdf5-frames", action="store_true",
                     help="keep raw HDF5 frame indices (default: convert to LeRobot v3.0 frame indices)")
     args = ap.parse_args()

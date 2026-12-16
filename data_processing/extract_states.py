@@ -13,8 +13,8 @@ Output (one file per episode, name matches the LeRobot v3.0 episode folder):
 Resumable: episodes whose .npz already exists are skipped.
 
 Usage:
-    python scripts/extract_states.py --batches batch2 --limit 5      # quick test
-    python scripts/extract_states.py --batches batch1 batch2 batch3 batch4 --workers 3
+    python data_processing/extract_states.py --batches batch2 --limit 5      # quick test
+    python data_processing/extract_states.py --batches batch1 batch2 batch3 batch4 --workers 3
 """
 from __future__ import annotations
 
@@ -149,8 +149,8 @@ def process(fs, repo_path, size, batch, out_dir, tmp_root, retries) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--batches", nargs="+", default=["batch1", "batch2", "batch3", "batch4"])
-    ap.add_argument("--out", type=Path, default=Path("data_states"),
-                    help="output dir (keep it out of git; default ./data_states)")
+    ap.add_argument("--out", type=Path, default=Path("dataset/dataset_states"),
+                    help="output dir (keep it out of git; default ./dataset/dataset_states)")
     ap.add_argument("--tmp", type=Path, default=None,
                     help="scratch dir for the temporary HDF5 (default <out>/_tmp)")
     ap.add_argument("--workers", type=int, default=2, help="archives streamed in parallel")

@@ -18,9 +18,9 @@ Steps
 Train on the train split with:  --dataset.episodes="$(jq -c .train <root>/meta/ecm087_split.json)"
 
 Usage (RunPod, ~100-120 GB of videos):
-    python scripts/prepare_pi05_dataset.py --raw /workspace/raw --out /workspace/ecm087_pi05
+    python training/pi05_finetune/prepare_pi05_dataset.py --raw /workspace/raw --out /workspace/ecm087_pi05
 Quick local test:
-    python scripts/prepare_pi05_dataset.py --batches batch1 --limit 3 --raw /tmp/raw --out /tmp/merged
+    python training/pi05_finetune/prepare_pi05_dataset.py --batches batch1 --limit 3 --raw /tmp/raw --out /tmp/merged
 """
 from __future__ import annotations
 

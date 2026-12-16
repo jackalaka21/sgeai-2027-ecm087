@@ -4,14 +4,14 @@
 # Re-running resumes: data prep is skipped if done, and the full run continues from the last checkpoint.
 #
 #   tmux new -s train
-#   bash runpod/train_pi05.sh                       # run 2 (default): pi05_subtask, predicts its own subtask
-#   POLICY=pi05 RUN=pi05-run1 bash runpod/train_pi05.sh   # run 1: single task prompt (needs a fresh DATA dir)
-#   RUN=pi05-run2-b16 BATCH=16 bash runpod/train_pi05.sh
-#   MODE=lora bash runpod/train_pi05.sh             # force LoRA (auto on <80 GB GPUs)
-#   SKIP_SMOKE=1 bash runpod/train_pi05.sh          # skip the smoke test
+#   bash training/pi05_finetune/train_pi05.sh                       # run 2 (default): pi05_subtask, predicts its own subtask
+#   POLICY=pi05 RUN=pi05-run1 bash training/pi05_finetune/train_pi05.sh   # run 1: single task prompt (needs a fresh DATA dir)
+#   RUN=pi05-run2-b16 BATCH=16 bash training/pi05_finetune/train_pi05.sh
+#   MODE=lora bash training/pi05_finetune/train_pi05.sh             # force LoRA (auto on <80 GB GPUs)
+#   SKIP_SMOKE=1 bash training/pi05_finetune/train_pi05.sh          # skip the smoke test
 set -uo pipefail
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 WS=${WS:-/workspace}
 PY=$WS/venv/bin/python
 TRAIN=$WS/venv/bin/lerobot-train
@@ -39,19 +39,19 @@ log "=== $RUN: policy=$POLICY mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM
 # ---------------------------------------------------------------- 1. data
 if [ ! -f "$DATA/meta/ecm087_split.json" ]; then
   log "preparing dataset -> $DATA (download ~90 GB + merge; ~1-2 h)"
-  $PY scripts/prepare_pi05_dataset.py --raw "$RAW" --out "$DATA" 2>&1 \
+  $PY training/pi05_finetune/prepare_pi05_dataset.py --raw "$RAW" --out "$DATA" 2>&1 \
       | grep --line-buffered -v -E "moov atom|annexb" | tee -a "$LOG"
   [ -f "$DATA/meta/ecm087_split.json" ] || { log "data prep FAILED"; exit 1; }
   [ "${KEEP_RAW:-0}" = 1 ] || { log "deleting raw episode folders ($RAW)"; rm -rf "$RAW"; }
 fi
 if [ "$POLICY" = pi05_subtask ]; then
   if [ ! -f "$DATA/meta/ecm087_subtasks.json" ]; then
-    log "writing per-frame subtask prompts (labels/subtask_boundaries.csv)"
-    $PY scripts/add_subtask_prompts.py --root "$DATA" --labels labels/subtask_boundaries.csv 2>&1 | tee -a "$LOG"
+    log "writing per-frame subtask prompts (dataset/labels/subtask_boundaries.csv)"
+    $PY training/pi05_finetune/add_subtask_prompts.py --root "$DATA" --labels dataset/labels/subtask_boundaries.csv 2>&1 | tee -a "$LOG"
     [ -f "$DATA/meta/ecm087_subtasks.json" ] || { log "subtask prompts FAILED"; exit 1; }
   fi
   BASE=$WS/pi05_subtask_base
-  [ -f "$BASE/policy_preprocessor.json" ] || $PY scripts/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
+  [ -f "$BASE/policy_preprocessor.json" ] || $PY training/pi05_finetune/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
   [ -f "$BASE/policy_preprocessor.json" ] || { log "pi05_subtask base folder FAILED"; exit 1; }
   POLICY_ARGS=(--policy.type=pi05_subtask --policy.pretrained_path="$BASE" --policy.subtask_loss_weight="$SUBTASK_W")
 else
