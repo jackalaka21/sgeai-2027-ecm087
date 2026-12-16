@@ -29,3 +29,4 @@ wandb/
 Thumbs.db
 data_states/
 qc/
+*.egg-info/

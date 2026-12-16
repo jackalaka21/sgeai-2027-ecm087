@@ -9,6 +9,7 @@
 #   git checkout chengyee/feat/data_labelling
 #   bash runpod/setup.sh
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 WS=${WS:-/workspace}
 VENV=$WS/venv
@@ -32,6 +33,8 @@ echo "== python env ($VENV, Python 3.12) =="
 uv pip install --python "$VENV/bin/python" -q torch torchvision --index-url "$TORCH_INDEX"
 uv pip install --python "$VENV/bin/python" -q "lerobot[pi,dataset,training,peft]==0.6.1" \
     "av>=15,<16" "packaging>=24.2,<26" hf_transfer h5py pandas
+# our pi05_subtask policy (LeRobot plugin, found automatically by lerobot-train)
+uv pip install --python "$VENV/bin/python" -q --no-deps -e plugins/lerobot_policy_pi05_subtask
 "$VENV/bin/python" -c "import torch, lerobot; from importlib.metadata import version as v; \
 print('torch', torch.__version__, 'cuda ok:', torch.cuda.is_available(), '| lerobot', v('lerobot'))"
 

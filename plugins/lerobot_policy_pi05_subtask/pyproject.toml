@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot_policy_pi05_subtask"
+version = "0.1.0"
+description = "ECM-087: pi0.5 that predicts its own subtask (with a 'Done' memory) before acting"
+requires-python = ">=3.12"
+dependencies = ["lerobot[pi]==0.6.1"]
+
+[tool.setuptools]
+packages = ["lerobot_policy_pi05_subtask"]

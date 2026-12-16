@@ -4,8 +4,9 @@
 # Re-running resumes: data prep is skipped if done, and the full run continues from the last checkpoint.
 #
 #   tmux new -s train
-#   bash runpod/train_pi05.sh                       # run 1: single task prompt
-#   RUN=pi05-run1-b16 BATCH=16 bash runpod/train_pi05.sh
+#   bash runpod/train_pi05.sh                       # run 2 (default): pi05_subtask, predicts its own subtask
+#   POLICY=pi05 RUN=pi05-run1 bash runpod/train_pi05.sh   # run 1: single task prompt (needs a fresh DATA dir)
+#   RUN=pi05-run2-b16 BATCH=16 bash runpod/train_pi05.sh
 #   MODE=lora bash runpod/train_pi05.sh             # force LoRA (auto on <80 GB GPUs)
 #   SKIP_SMOKE=1 bash runpod/train_pi05.sh          # skip the smoke test
 set -uo pipefail
@@ -16,7 +17,9 @@ PY=$WS/venv/bin/python
 TRAIN=$WS/venv/bin/lerobot-train
 export HF_HOME=$WS/hf_cache HF_HUB_ENABLE_HF_TRANSFER=1 TOKENIZERS_PARALLELISM=false
 
-RUN=${RUN:-pi05-run1}
+POLICY=${POLICY:-pi05_subtask}
+RUN=${RUN:-$([ "$POLICY" = pi05_subtask ] && echo pi05-run2-subtask || echo pi05-run1)}
+SUBTASK_W=${SUBTASK_W:-0.5}   # weight of the subtask-text loss (pi05_subtask only)
 DATA=${DATA:-$WS/ecm087_pi05}
 RAW=${RAW:-$WS/raw}
 OUT=$WS/outputs/$RUN
@@ -31,7 +34,7 @@ LOG=$WS/outputs/$RUN.log
 mkdir -p "$WS/outputs"
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$LOG"; }
 
-log "=== $RUN: mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM_MB}MB ==="
+log "=== $RUN: policy=$POLICY mode=$MODE steps=$STEPS batch=$BATCH gpu_mem=${MEM_MB}MB ==="
 
 # ---------------------------------------------------------------- 1. data
 if [ ! -f "$DATA/meta/ecm087_split.json" ]; then
@@ -41,6 +44,20 @@ if [ ! -f "$DATA/meta/ecm087_split.json" ]; then
   [ -f "$DATA/meta/ecm087_split.json" ] || { log "data prep FAILED"; exit 1; }
   [ "${KEEP_RAW:-0}" = 1 ] || { log "deleting raw episode folders ($RAW)"; rm -rf "$RAW"; }
 fi
+if [ "$POLICY" = pi05_subtask ]; then
+  if [ ! -f "$DATA/meta/ecm087_subtasks.json" ]; then
+    log "writing per-frame subtask prompts (labels/subtask_boundaries.csv)"
+    $PY scripts/add_subtask_prompts.py --root "$DATA" --labels labels/subtask_boundaries.csv 2>&1 | tee -a "$LOG"
+    [ -f "$DATA/meta/ecm087_subtasks.json" ] || { log "subtask prompts FAILED"; exit 1; }
+  fi
+  BASE=$WS/pi05_subtask_base
+  [ -f "$BASE/policy_preprocessor.json" ] || $PY scripts/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
+  [ -f "$BASE/policy_preprocessor.json" ] || { log "pi05_subtask base folder FAILED"; exit 1; }
+  POLICY_ARGS=(--policy.type=pi05_subtask --policy.pretrained_path="$BASE" --policy.subtask_loss_weight="$SUBTASK_W")
+else
+  [ -f "$DATA/meta/ecm087_subtasks.json" ] && { log "DATA has subtask prompts; run 1 needs a fresh DATA dir (DATA=...)"; exit 1; }
+  POLICY_ARGS=(--policy.type=pi05 --policy.pretrained_path=lerobot/pi05_base)
+fi
 TRAIN_EPS=$(jq -c .train "$DATA/meta/ecm087_split.json")
 log "train episodes: $(jq '.train|length' "$DATA/meta/ecm087_split.json"), holdout: $(jq '.holdout|length' "$DATA/meta/ecm087_split.json")"
 
@@ -48,13 +65,14 @@ log "train episodes: $(jq '.train|length' "$DATA/meta/ecm087_split.json"), holdo
 ARGS=(
   --dataset.repo_id=local/ecm087_pi05 --dataset.root="$DATA" --dataset.episodes="$TRAIN_EPS"
   --tolerance_s=0.001
-  --policy.type=pi05 --policy.pretrained_path=lerobot/pi05_base
+  "${POLICY_ARGS[@]}"
   --policy.dtype=bfloat16 --policy.gradient_checkpointing=true
   --policy.push_to_hub=false --policy.device=cuda
   --num_workers="$WORKERS" --log_freq=100 --wandb.enable="${WANDB:-false}"
 )
 if [ "$MODE" = lora ]; then
-  # 40 GB fallback: frozen vision encoder + LoRA (default pi05 targets) on the expert
+  # 40 GB fallback: frozen vision encoder + LoRA. Targets: the action expert (pi05 default),
+  # plus the VLM attention layers for pi05_subtask (it has to learn to write subtasks)
   ARGS+=(--policy.freeze_vision_encoder=true --peft.method_type=LORA --peft.r=32)
 fi
 

@@ -6,9 +6,9 @@ Team ECM-087's entry in the **Singapore Embodied AI Challenge for Manufacturing 
 | Date | Milestone |
 |---|---|
 | 16 Dec 2026 | Submission path confirmed; official ACT baseline submitted as a safety net; sim running on the 5060 Ti |
-| 16 Dec 2026 | pi0.5 run 1 (single task prompt) training on RunPod |
-| 17 Dec 2026 | Subtask labels for all episodes (overnight extraction) |
-| 19–20 Dec 2026 | First pi0.5 score in the sim; start run 2 (subtask prompts) |
+| 15 Dec 2026 | ✅ Subtask labels for all 900 episodes (899 valid); `pi05_subtask` policy written and smoke-tested |
+| 16 Dec 2026 | pi0.5 run 2 (`pi05_subtask`) training on RunPod (run 1 skipped) |
+| 19–20 Dec 2026 | First pi0.5 score in the sim |
 | 28 Dec 2026 | Feature freeze: pick the best checkpoint by sim score |
 | 29–30 Dec 2026 | Submit (buffer before the deadline) |
 | **31 Dec 2026** | Online simulation phase closes |
@@ -68,8 +68,14 @@ Rule-based, using the simulator's **ground-truth object states** from the raw HD
 
 ## Approach
 - **Policy:** LeRobot `pi05` from `lerobot/pi05_base`. **Full fine-tune** on 1× A100 80 GB, in bf16 with gradient checkpointing, batch 32, 20–30k steps, saving every 5k. If only an A100 40 GB is available, freeze the vision encoder and use LoRA.
-- **Run 1:** a single task prompt. It starts as soon as the data is merged and doesn't wait for labels.
-- **Run 2:** per-frame subtask prompts from the labels. At inference, a small subtask classifier (head camera + state, forward-only) picks the prompt. Run 1 is the fallback.
+- **Run 2 (current plan; run 1 skipped):** `pi05_subtask` (`plugins/lerobot_policy_pi05_subtask`, a LeRobot plugin). It works like the pi0.5 paper's high-level inference: the model writes its current subtask, then acts on it. Background reading: `docs/RESEARCH_LONG_HORIZON.md`.
+  - **11 subtasks:** open lid, take out the old part, pack it, pick up the sponge, wipe the floor or wall X-/X+/Y-/Y+, install the new part, close lid. The per-frame labels come from `labels/subtask_boundaries.csv`, and the wipe faces come from the scorer-geometry segments.
+  - **Prompt:** `Task: <task>. Done: <completed subtasks>, State: <bins>;\nSubtask: <subtask>;\nAction: `. **Done** is the memory: the current frame can't show which walls are already wiped. A subtask is added to Done when the subtask changes, and the same rule is used for the labels and for the policy server at eval.
+  - **Done noise (training only):** in 12% of samples (`done_noise_p`) one Done item is dropped or a not-done subtask is added, with the true subtask kept as the target. This counters *exposure bias*: at eval, Done is built from the model's own predictions and can be wrong.
+  - **Training:** flow-matching action loss + `subtask_loss_weight` × cross-entropy on the subtask tokens. Subtask tokens use causal attention, and the actions see the true subtask. LoRA mode also adapts the VLM attention.
+  - **Eval:** each action chunk scores all 11 subtasks by log-likelihood (constrained, so it always outputs a valid subtask), picks the best, then samples actions. `policy.last_subtask` holds the choice, which the server uses to update Done. Only cameras and joints are used, with no oracle data.
+  - **Data:** `scripts/add_subtask_prompts.py` writes the per-frame task strings (`<task> || <done> || <subtask>`) into the prepared dataset. `scripts/make_pi05_subtask_base.py` makes the pretrained folder (pi05_base weights + our processors). `runpod/train_pi05.sh` runs both.
+- **Run 1 (fallback, not scheduled):** a single task prompt, `POLICY=pi05`, on a fresh data dir.
 - Keep the 30 fps data. **Don't drop frames**, which would change the control rate.
 - Use action chunking (chunk of 50). Tune `n_action_steps` against the measured inference latency.
 - **Fallback policy:** ACT (`notebooks/01_train_act.ipynb`) or the official ACT baseline.
@@ -121,10 +127,10 @@ docker load -i robofinals_ecm2027-chamber-service-1fd0e3ea9.tar.gz
 2. **Replay test:** one episode's `action` open-loop in the sim. This confirms the end-effector pose format, quaternion order, gripper sign and wheel units.
 3. **A. Labelling:** `extract_states.py` (tested on batch2, then overnight on everything) → `label_subtasks.py` → QC contact sheets.
 4. **B. Data prep on RunPod:** download the LeRobot batches 1–4, drop frozen-state episodes, merge (`aggregate_datasets`), apply the state subset, recompute quantile stats, hold out 5%.
-5. **C. pi05 run 1** (single prompt): a 200-step smoke test, then the full run.
-6. **Policy server:** add `pi05` to `src/policy_server.py`, plus the state subset and `task` input. Build the offline Docker image with the weights and PaliGemma tokenizer baked in.
+5. **C. pi05 run 2** (`pi05_subtask`): a 200-step smoke test, then the full run. Track the per-subtask accuracy on the holdout episodes.
+6. **Policy server:** add `pi05_subtask` to `src/policy_server.py`, plus the state subset, the task string with the Done memory (`subtasks.update_done`, with hysteresis so one bad prediction can't mark a subtask done), and logging of the chosen subtask. Build the offline Docker image with the weights, the plugin and the PaliGemma tokenizer baked in.
 7. **Eval harness:** N=10 episodes in the sim, scored per subtask. Judge every change by this, not by training loss.
-8. **pi05 run 2** with subtask prompts and the subtask classifier. Then target weak subtasks, e.g. oversampling wipe and install.
+8. **Improve run 2:** target weak subtasks (e.g. oversample wipe and install), tune `subtask_loss_weight`, and try knowledge insulation or RA-BC (see the research doc).
 
 ## Conventions
 - Log every run (config + checkpoint + sim score) in `configs/experiments.yaml`.
