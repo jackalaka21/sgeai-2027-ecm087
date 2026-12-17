@@ -72,8 +72,33 @@ ENV_CFG_DEFAULTS: dict[str, Any] = {
 }
 
 
+def _sim_dotdict_class() -> type:
+    """The sim reads env_cfg by attribute (env_cfg.task), so a plain dict fails on attach with
+    "'dict' object has no attribute 'task'". The organisers' client sends robofinals.distributed.restful.DotDict
+    (a dict subclass). That package isn't in our container, so register a stand-in under the same module path:
+    pickle then sends a reference to that name, and the sim rebuilds it as its own DotDict."""
+    import types
+
+    name = "robofinals.distributed.restful"
+    mod = sys.modules.get(name)
+    if mod is not None and hasattr(mod, "DotDict"):
+        return mod.DotDict
+    for parent in ("robofinals", "robofinals.distributed"):
+        sys.modules.setdefault(parent, types.ModuleType(parent))
+    mod = sys.modules.setdefault(name, types.ModuleType(name))
+
+    class DotDict(dict):
+        __getattr__ = dict.get
+        __setattr__ = dict.__setitem__
+        __delattr__ = dict.__delitem__
+
+    DotDict.__module__, DotDict.__qualname__ = name, "DotDict"
+    mod.DotDict = DotDict
+    return DotDict
+
+
 def full_env_cfg(env_cfg: dict[str, Any] | None) -> dict[str, Any]:
-    return {**ENV_CFG_DEFAULTS, **(env_cfg or {})}
+    return _sim_dotdict_class()({**ENV_CFG_DEFAULTS, **(env_cfg or {})})
 
 
 # ----------------------------------------------------------------------------- IPC client (proxy.py)

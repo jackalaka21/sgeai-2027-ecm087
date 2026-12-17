@@ -14,6 +14,8 @@
 
 FROM python:3.12-slim AS dev
 ENV PYTHONUNBUFFERED=1 UV_SYSTEM_PYTHON=1 UV_LINK_MODE=copy
+# the CUDA wheels are several GB: fewer parallel downloads and a long timeout, or slow links time out
+ENV UV_HTTP_TIMEOUT=600 UV_CONCURRENT_DOWNLOADS=3
 RUN pip install --no-cache-dir uv
 # torch first, from the CUDA index, pinned to the newest version LeRobot 0.6.1 accepts (see training/pi05_finetune/setup.sh)
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cu128

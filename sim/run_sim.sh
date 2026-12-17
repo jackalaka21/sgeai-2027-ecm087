@@ -28,6 +28,7 @@ X_AUTH=()
 
 echo "Starting the sim. It is ready when it says it is waiting for a policy (first start can take minutes)."
 # Same flags as the organisers' deployment doc; launcher from the image's README.
+# The image's entrypoint is /bin/bash, so clear it (--entrypoint ""); otherwise the command runs as `bash bash ...` and fails.
 exec docker run --rm -it --name ecm087-sim \
   --gpus all --ipc=host --network=host \
   --ulimit memlock=-1 --ulimit stack=67108864 \
@@ -35,6 +36,6 @@ exec docker run --rm -it --name ecm087-sim \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw ${X_AUTH[@]+"${X_AUTH[@]}"} \
   -e TMPDIR="$IPC_DIR" -v "$IPC_DIR:$IPC_DIR" \
   -v "$PWD/sim/eval_result:/workspace/eval_result" \
-  -w /workspace/robofinals \
+  -w /workspace/robofinals --entrypoint "" \
   "$IMAGE" \
   bash scripts/run_eval_env.sh --eval_metrics_path=/workspace/eval_result/chamber_service_metrics.json "$@"
