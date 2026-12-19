@@ -347,6 +347,94 @@ def fix_action(a: np.ndarray, snap_grippers: bool) -> np.ndarray:
     return a
 
 
+# ----------------------------------------------------------------------------- optional 3-cam HUD video recorder
+class EpisodeVideoRecorder:
+    """Records synchronized 3-camera side-by-side MP4 with a subtask/Done HUD bar using PyAV + Pillow."""
+
+    def __init__(self, path: Path, fps: int = 25, cam_height: int = 224):
+        import av
+
+        self.path = path
+        self.fps = max(1, int(fps))
+        self.cam_h = cam_height
+        self.hud_h = 44
+        self._container = av.open(str(path), mode="w")
+        self._stream = self._container.add_stream("libx264", rate=self.fps)
+        self._stream.pix_fmt = "yuv420p"
+        self._stream.options = {"crf": "23", "preset": "veryfast"}
+        self._sized = False
+
+    def _to_rgb_uint8(self, raw: Any) -> np.ndarray:
+        t = torch.as_tensor(raw)
+        if t.ndim == 4:
+            t = t[0]
+        if t.ndim == 3 and t.shape[0] in (3, 4) and t.shape[-1] not in (3, 4):
+            t = t[:3].permute(1, 2, 0)
+        elif t.ndim == 3 and t.shape[-1] == 4:
+            t = t[..., :3]
+        arr = t.detach().cpu().numpy()
+        if arr.dtype != np.uint8:
+            if arr.max() <= 1.5:
+                arr = arr * 255.0
+            arr = np.clip(arr, 0, 255).astype(np.uint8)
+        return arr
+
+    def write(self, obs: dict[str, Any], obs_keys: dict[str, str], hud_line1: str, hud_line2: str = "") -> None:
+        import av
+        from PIL import Image, ImageDraw
+
+        flat = flat_obs(obs)
+        cam_order = [
+            "observation.images.first_person_camera_rgb",
+            "observation.images.left_hand_camera_rgb",
+            "observation.images.right_hand_camera_rgb",
+        ]
+        panels = []
+        for feat in cam_order:
+            if feat not in obs_keys:
+                continue
+            try:
+                rgb = self._to_rgb_uint8(flat[find_key(flat, obs_keys[feat])])
+            except KeyError:
+                continue
+            im = Image.fromarray(rgb)
+            new_w = max(2, int(round(im.width * (self.cam_h / im.height))))
+            panels.append(im.resize((new_w, self.cam_h), Image.BILINEAR))
+        if not panels:
+            return
+
+        total_w = sum(p.width for p in panels)
+        total_w += total_w % 2  # libx264 yuv420p requires even width & height
+        total_h = self.cam_h + self.hud_h
+        total_h += total_h % 2
+
+        canvas = Image.new("RGB", (total_w, total_h), (18, 18, 22))
+        x = 0
+        for p in panels:
+            canvas.paste(p, (x, self.hud_h))
+            x += p.width
+
+        draw = ImageDraw.Draw(canvas)
+        draw.text((8, 4), hud_line1, fill=(245, 245, 245))
+        if hud_line2:
+            draw.text((8, 22), hud_line2, fill=(140, 235, 165))
+
+        if not self._sized:
+            self._stream.width = total_w
+            self._stream.height = total_h
+            self._sized = True
+
+        frame = av.VideoFrame.from_ndarray(np.asarray(canvas), format="rgb24")
+        for packet in self._stream.encode(frame):
+            self._container.mux(packet)
+
+    def close(self) -> None:
+        if self._sized:
+            for packet in self._stream.encode():
+                self._container.mux(packet)
+        self._container.close()
+
+
 # ----------------------------------------------------------------------------- Done memory
 LINEAR_START = [0, 1, 2, 3]   # open, take out, pack, pick up sponge: always in this order, before wiping
 WIPES = [4, 5, 6, 7, 8]       # any order
@@ -393,7 +481,8 @@ class DoneTracker:
 
 
 # ----------------------------------------------------------------------------- main loop
-def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> None:
+def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
+                record_video: bool = False, video_stride: int = 2) -> None:
     from lerobot_policy_pi05_subtask.subtasks import SUBTASKS, make_task_string
 
     m = cfg["model"]
@@ -412,51 +501,72 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> 
     obs, _ = env.reset()
     state_idx = state_subset(policy, cfg["obs_keys"], obs)
     step = 0
+    action_idx = 0
+    last_pred = SUBTASKS[tracker.current] if is_subtask else m["policy_type"]
     t_ep = time.time()
     log_path = log_dir / f"ep{ep:02d}.csv"
-    with open(log_path, "w", newline="") as fh:
-        log = csv.writer(fh)
-        log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb"])
-        while True:
-            if not queue:
-                task = (make_task_string(m["task"], tracker.done, None) if is_subtask else m["task"])
-                frame = build_frame(obs, cfg["obs_keys"], policy, state_idx, task)
-                t0 = time.time()
-                with torch.inference_mode():
-                    batch = pre(frame)
-                    chunk = policy.predict_action_chunk(batch)[:, : policy.config.n_action_steps]
-                    chunk = post(chunk)
-                ms = (time.time() - t0) * 1000
-                queue.extend(np.asarray(chunk[0].detach().float().cpu()))
-                mem = torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else 0.0
-                pred = conf = ""
-                if is_subtask:
-                    p = int(policy.last_subtask[0])
-                    if tracker.update(p):
-                        print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  -> {SUBTASKS[tracker.current]}  "
-                              f"(done: {', '.join(SUBTASKS[i] for i in tracker.done)})")
-                    pred, conf = SUBTASKS[p], SUBTASKS[tracker.current]
-                log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
-                              f"{ms:.0f}", f"{mem:.2f}"])
+    video_path = log_dir / f"ep{ep:02d}.mp4"
+    recorder = EpisodeVideoRecorder(video_path, fps=max(1, int(round(1.0 / (SIM_STEP_S * repeat * max(1, video_stride)))))) if record_video else None
+    try:
+        with open(log_path, "w", newline="") as fh:
+            log = csv.writer(fh)
+            log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb"])
+            while True:
+                if not queue:
+                    task = (make_task_string(m["task"], tracker.done, None) if is_subtask else m["task"])
+                    frame = build_frame(obs, cfg["obs_keys"], policy, state_idx, task)
+                    t0 = time.time()
+                    with torch.inference_mode():
+                        batch = pre(frame)
+                        chunk = policy.predict_action_chunk(batch)[:, : policy.config.n_action_steps]
+                        chunk = post(chunk)
+                    ms = (time.time() - t0) * 1000
+                    queue.extend(np.asarray(chunk[0].detach().float().cpu()))
+                    mem = torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else 0.0
+                    pred = conf = ""
+                    if is_subtask:
+                        p = int(policy.last_subtask[0])
+                        if tracker.update(p):
+                            print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  -> {SUBTASKS[tracker.current]}  "
+                                  f"(done: {', '.join(SUBTASKS[i] for i in tracker.done)})")
+                        pred, conf = SUBTASKS[p], SUBTASKS[tracker.current]
+                        last_pred = pred
+                    log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
+                                  f"{ms:.0f}", f"{mem:.2f}"])
 
-            action = fix_action(queue.popleft(), snap)
-            for _ in range(repeat):
-                obs, terminated, truncated = env.step(action[None])
-                step += 1
+                if recorder is not None and (action_idx % max(1, video_stride) == 0):
+                    cur_txt = SUBTASKS[tracker.current] if is_subtask else m["policy_type"]
+                    done_txt = ", ".join(SUBTASKS[i] for i in tracker.done) if is_subtask else "-"
+                    recorder.write(
+                        obs,
+                        cfg["obs_keys"],
+                        f"ep {ep:02d} | t={step * SIM_STEP_S:5.1f}s | cur: {cur_txt} | pred: {last_pred}",
+                        f"done: {done_txt or 'nothing'}",
+                    )
+
+                action = fix_action(queue.popleft(), snap)
+                action_idx += 1
+                for _ in range(repeat):
+                    obs, terminated, truncated = env.step(action[None])
+                    step += 1
+                    if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
+                        break
+
+                st = torch.as_tensor(flat_obs(obs)[find_key(flat_obs(obs), cfg["obs_keys"]["observation.state"])]).reshape(-1)
+                arm = (st[STATE_IDX_16[:ARM_STATE_DIMS]] if st.shape[0] == 77 else st[:ARM_STATE_DIMS]).numpy()
+                arm_hist.append(arm)
+                if len(arm_hist) == stall_window and np.abs(arm_hist[-1] - arm_hist[0]).max() < stall_eps:
+                    print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  arms still for {stall_window * repeat * SIM_STEP_S:.0f}s (logged only)")
+                    arm_hist.clear()
+
                 if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
+                    how = "terminated (task finished)" if bool(np.asarray(terminated).any()) else "truncated (900 s timeout)"
+                    print(f"[ep {ep}] ended at {step * SIM_STEP_S:.0f}s sim time, {time.time() - t_ep:.0f}s wall time: {how}")
                     break
-
-            st = torch.as_tensor(flat_obs(obs)[find_key(flat_obs(obs), cfg["obs_keys"]["observation.state"])]).reshape(-1)
-            arm = (st[STATE_IDX_16[:ARM_STATE_DIMS]] if st.shape[0] == 77 else st[:ARM_STATE_DIMS]).numpy()
-            arm_hist.append(arm)
-            if len(arm_hist) == stall_window and np.abs(arm_hist[-1] - arm_hist[0]).max() < stall_eps:
-                print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  arms still for {stall_window * repeat * SIM_STEP_S:.0f}s (logged only)")
-                arm_hist.clear()
-
-            if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
-                how = "terminated (task finished)" if bool(np.asarray(terminated).any()) else "truncated (900 s timeout)"
-                print(f"[ep {ep}] ended at {step * SIM_STEP_S:.0f}s sim time, {time.time() - t_ep:.0f}s wall time: {how}")
-                break
+    finally:
+        if recorder is not None:
+            recorder.close()
+            print(f"[ep {ep}] video: {video_path}")
     print(f"[ep {ep}] log: {log_path}")
 
 
@@ -468,6 +578,8 @@ def main() -> int:
     ap.add_argument("--episodes", type=int, help="number of episodes (overrides deploy.yaml)")
     ap.add_argument("--n-action-steps", type=int, help="actions per re-plan (overrides deploy.yaml; 0 = the checkpoint's own)")
     ap.add_argument("--run-name", default=time.strftime("%Y%m%d-%H%M%S"), help="log folder name")
+    ap.add_argument("--record-video", action="store_true", help="save 3-cam HUD MP4 per episode in sim/eval_result/<run>/")
+    ap.add_argument("--video-stride", type=int, default=2, help="record 1 frame every N policy actions (default 2 -> ~25 fps)")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
@@ -496,7 +608,8 @@ def main() -> int:
         if 20 not in (env.accepted_action_dims or []):
             raise RuntimeError(f"the sim does not accept 20-dim actions: {env.accepted_action_dims}")
         for ep in range(1, episodes + 1):
-            run_episode(env, policy, pre, post, cfg, ep, log_dir, device)
+            run_episode(env, policy, pre, post, cfg, ep, log_dir, device,
+                        record_video=args.record_video, video_stride=args.video_stride)
         return 0
     except Exception:
         traceback.print_exc()
