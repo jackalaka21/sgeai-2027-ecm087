@@ -5,7 +5,7 @@
 #   bash sim/setup_sim.sh
 #   SIM_DL=/big/disk/sim KEEP_TAR=1 bash sim/setup_sim.sh   # other download folder / keep the 16 GB archive
 #
-# Needs: Linux (or WSL2) with Docker + NVIDIA Container Toolkit, an NVIDIA driver, the `hf` CLI
+# Needs: native Linux (not WSL2: the sim needs Vulkan) with Docker + NVIDIA Container Toolkit, an NVIDIA driver, the `hf` CLI
 # (pip install -U huggingface_hub), and ~70 GB free (16 GB archive + ~53 GB loaded image).
 set -euo pipefail
 cd "$(dirname "$0")/.."

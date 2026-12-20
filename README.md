@@ -15,7 +15,7 @@ Team ECM-087's entry in the **Singapore Embodied AI Challenge for Manufacturing 
 | 20 Mar 2027 | Onsite finals, Singapore |
 
 ## What's in this repo
-One folder per machine, named after the job done there. Run every command from the repo root.
+One folder per machine, named after the job done there. Run every command from the repo root. **Each folder has its own `README.md`** with what every file does and how to launch it.
 
 ```
 data_processing/   Laptop   raw sim recordings -> subtask labels (done 15 Dec)
@@ -81,7 +81,7 @@ bash sim/run_policy.sh python sim/policy_server.py --policy-type pi05_subtask --
 ```
 **Submission image** (after `replay_check.sh` has set `action_repeat`, because `deploy.yaml` is baked in):
 ```bash
-bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/030000/pretrained_model 25 v1
+bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model 25 v1
 bash sim/run_policy.sh --image ecm087-submission:v1    # test it as built (1 episode; the image runs EPISODES=20 by default)
 ```
 The sim image predates the leaderboard's 13-point scorer by one commit: its wipe score counts any 5 wipe contacts, while the leaderboard needs 5 different faces. Check wipes in the video rather than trusting that number.
