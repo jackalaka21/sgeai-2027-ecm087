@@ -258,6 +258,76 @@ def load_policy(policy_type: str, ckpt: Path, device: torch.device, n_action_ste
 
 
 # ----------------------------------------------------------------------------- observation -> frame
+class SubtaskAdapters:
+    """Per-subtask LoRA adapters on top of one plain pi05_subtask checkpoint, switched at every re-plan.
+
+    The plain checkpoint (adapters off) always picks the subtask, so an adapter trained only on its own
+    subtask's frames can't trap the robot in that subtask. The adapter for the confirmed subtask, if
+    there is one, then produces the action chunk; other subtasks use the plain checkpoint.
+    Adapters are injected into `policy` in place: the same object runs with or without them.
+    """
+
+    def __init__(self, policy, adapters: dict[str, str], base_ckpt: Path):
+        from lerobot_policy_pi05_subtask.subtasks import SUBTASKS
+        from peft import PeftModel
+
+        self.by_subtask: dict[int, str] = {}
+        self.peft = None
+        for i, (subtask, path) in enumerate(adapters.items()):
+            if subtask not in SUBTASKS:
+                raise ValueError(f"adapters: unknown subtask {subtask!r}; choose from {SUBTASKS}")
+            ckpt = resolve_checkpoint(str(path))
+            if not (ckpt / "adapter_config.json").exists():
+                raise ValueError(f"adapters[{subtask!r}] = {path}: not a LoRA adapter (no adapter_config.json)")
+            check_same_stats(base_ckpt, ckpt, subtask)
+            name = f"a{i}"
+            if self.peft is None:
+                self.peft = PeftModel.from_pretrained(policy, str(ckpt), adapter_name=name)
+            else:
+                self.peft.load_adapter(str(ckpt), adapter_name=name)
+            self.by_subtask[SUBTASKS.index(subtask)] = name
+            print(f"[policy] adapter {name} for {subtask!r}: {ckpt}")
+        self.names = {v: SUBTASKS[k] for k, v in self.by_subtask.items()}
+
+    def use(self, name: str | None) -> None:
+        """Switch to one adapter, or (None) to the plain checkpoint. Call outside inference_mode."""
+        if name is None:
+            self.peft.base_model.disable_adapter_layers()
+        else:
+            self.peft.base_model.enable_adapter_layers()
+            self.peft.set_adapter(name)
+
+    def plan(self, policy, batch, tracker) -> tuple[torch.Tensor, int, bool, str]:
+        """One re-plan -> (action chunk, predicted subtask, switch confirmed, adapter used or '-')."""
+        self.use(None)
+        with torch.inference_mode():
+            idx, _ = policy.predict_subtask(batch)
+        pred = int(idx[0])
+        switched = tracker.update(pred)
+        name = self.by_subtask.get(tracker.current)
+        self.use(name)
+        with torch.inference_mode():
+            # with an adapter: act on the confirmed subtask (what the adapter was trained for);
+            # without: exactly as the plain server does, on this re-plan's prediction
+            chunk = policy.predict_action_chunk(batch, subtask=[tracker.current if name else pred])
+        return chunk, pred, switched, name or "-"
+
+
+def check_same_stats(base_ckpt: Path, adapter_ckpt: Path, subtask: str) -> None:
+    """The server normalises with the base checkpoint's processors: the adapter must have been trained with the same stats."""
+    from safetensors.torch import load_file
+
+    for f in sorted(base_ckpt.glob("policy_*processor*.safetensors")):
+        g = adapter_ckpt / f.name
+        if not g.exists():
+            raise ValueError(f"adapter {subtask!r}: {g.name} missing; was it trained on a different setup?")
+        a, b = load_file(str(f)), load_file(str(g))
+        bad = [k for k in a if k not in b or a[k].shape != b[k].shape or not torch.allclose(a[k], b[k], atol=1e-5)]
+        if bad:
+            raise ValueError(f"adapter {subtask!r} was trained with different normalisation stats than the base "
+                             f"checkpoint ({f.name}: {bad[:4]}). Train it on the same prepared dataset.")
+
+
 def flat_obs(obs: dict[str, Any]) -> dict[str, Any]:
     """One flat dict of observations, built like the organisers' LeRobot exporter (flatten_obs_for_lerobot),
     which produced the training data: obs['policy'] with its 'camera_obs' sub-dict unpacked, then
@@ -393,7 +463,8 @@ class DoneTracker:
 
 
 # ----------------------------------------------------------------------------- main loop
-def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> None:
+def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
+                adapters: SubtaskAdapters | None = None) -> None:
     from lerobot_policy_pi05_subtask.subtasks import SUBTASKS, make_task_string
 
     m = cfg["model"]
@@ -408,6 +479,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> 
     if is_subtask:
         print(f"[ep {ep}]    0.0s  start: {SUBTASKS[tracker.current]}")
     queue: deque = deque()
+    last_adapter = None
     arm_hist: deque = deque(maxlen=stall_window)
     obs, _ = env.reset()
     state_idx = state_subset(policy, cfg["obs_keys"], obs)
@@ -416,28 +488,39 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device) -> 
     log_path = log_dir / f"ep{ep:02d}.csv"
     with open(log_path, "w", newline="") as fh:
         log = csv.writer(fh)
-        log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb"])
+        log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb", "adapter"])
         while True:
             if not queue:
                 task = (make_task_string(m["task"], tracker.done, None) if is_subtask else m["task"])
                 frame = build_frame(obs, cfg["obs_keys"], policy, state_idx, task)
                 t0 = time.time()
+                used = ""
                 with torch.inference_mode():
                     batch = pre(frame)
-                    chunk = policy.predict_action_chunk(batch)[:, : policy.config.n_action_steps]
-                    chunk = post(chunk)
+                if adapters is not None:  # plain checkpoint picks the subtask, its adapter (if any) acts
+                    chunk, p, switched, used = adapters.plan(policy, batch, tracker)
+                    if used != last_adapter:
+                        print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  actions from "
+                              f"{'adapter ' + used + ' (' + adapters.names[used] + ')' if used != '-' else 'the plain checkpoint'}")
+                        last_adapter = used
+                else:
+                    with torch.inference_mode():
+                        chunk = policy.predict_action_chunk(batch)
+                    p = int(policy.last_subtask[0]) if is_subtask else None
+                    switched = tracker.update(p) if is_subtask else False
+                with torch.inference_mode():
+                    chunk = post(chunk[:, : policy.config.n_action_steps])
                 ms = (time.time() - t0) * 1000
                 queue.extend(np.asarray(chunk[0].detach().float().cpu()))
                 mem = torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else 0.0
                 pred = conf = ""
                 if is_subtask:
-                    p = int(policy.last_subtask[0])
-                    if tracker.update(p):
+                    if switched:
                         print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  -> {SUBTASKS[tracker.current]}  "
                               f"(done: {', '.join(SUBTASKS[i] for i in tracker.done)})")
                     pred, conf = SUBTASKS[p], SUBTASKS[tracker.current]
                 log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
-                              f"{ms:.0f}", f"{mem:.2f}"])
+                              f"{ms:.0f}", f"{mem:.2f}", used])
 
             action = fix_action(queue.popleft(), snap)
             for _ in range(repeat):
@@ -468,6 +551,9 @@ def main() -> int:
     ap.add_argument("--episodes", type=int, help="number of episodes (overrides deploy.yaml)")
     ap.add_argument("--n-action-steps", type=int, help="actions per re-plan (overrides deploy.yaml; 0 = the checkpoint's own)")
     ap.add_argument("--run-name", default=time.strftime("%Y%m%d-%H%M%S"), help="log folder name")
+    ap.add_argument("--adapter", action="append", default=[], metavar="SUBTASK=PATH",
+                    help="per-subtask LoRA adapter, e.g. 'open the lid=hf://.../pretrained_model' (repeatable; "
+                         "replaces deploy.yaml's model.adapters). --checkpoint must be the plain checkpoint it was trained on")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
@@ -484,6 +570,15 @@ def main() -> int:
 
     print(f"[policy] loading {m['policy_type']} from {ckpt} on {device}")
     policy, pre, post = load_policy(m["policy_type"], ckpt, device, m.get("n_action_steps"), m.get("lora_base"))
+    adapters = dict(a.split("=", 1) for a in args.adapter) if args.adapter else (m.get("adapters") or {})
+    subtask_adapters = None
+    if adapters:
+        if m["policy_type"] != "pi05_subtask":
+            raise SystemExit("adapters need policy_type pi05_subtask")
+        if (ckpt / "adapter_config.json").exists():
+            raise SystemExit("with adapters, --checkpoint must be the plain (full) checkpoint they were trained on")
+        subtask_adapters = SubtaskAdapters(policy, adapters, ckpt)
+        policy.to(device).eval()
     print(f"[policy] chunk {policy.config.chunk_size}, executing {policy.config.n_action_steps} actions per re-plan, "
           f"each held for {max(1, int(m.get('action_repeat', 1)))} sim step(s)")
 
@@ -496,7 +591,7 @@ def main() -> int:
         if 20 not in (env.accepted_action_dims or []):
             raise RuntimeError(f"the sim does not accept 20-dim actions: {env.accepted_action_dims}")
         for ep in range(1, episodes + 1):
-            run_episode(env, policy, pre, post, cfg, ep, log_dir, device)
+            run_episode(env, policy, pre, post, cfg, ep, log_dir, device, subtask_adapters)
         return 0
     except Exception:
         traceback.print_exc()
