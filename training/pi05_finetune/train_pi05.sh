@@ -92,6 +92,35 @@ print(d)
 PYEOF
 ) || { log "INIT $INIT: download/check FAILED"; exit 1; }
     log "starting weights: $INIT -> $BASE"
+    # lerobot-train normalises with this dataset's stats. They must equal the ones INIT was trained with:
+    # an adapter is applied on top of INIT and normalised with INIT's processors at eval (the server refuses a mismatch).
+    if ! $PY - "$BASE" "$DATA/meta/stats.json" <<'PYEOF' 2>&1 | tee -a "$LOG"
+import json, sys
+from pathlib import Path
+import numpy as np
+from safetensors.numpy import load_file
+base, stats = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+files = sorted(base.glob("policy_preprocessor_step_*_normalizer_processor.safetensors"))
+if not files:
+    sys.exit(f"stats check: no normalizer stats in {base}")
+bad, n = [], 0
+for key, a in load_file(str(files[0])).items():
+    feat, stat = key.rsplit(".", 1)
+    if feat not in stats or stat not in stats[feat]:
+        continue
+    n += 1
+    if not np.allclose(a, np.asarray(stats[feat][stat], dtype=a.dtype).reshape(a.shape), atol=1e-5):
+        bad.append(key)
+if n == 0:
+    sys.exit("stats check: nothing to compare")
+if bad:
+    sys.exit(f"stats check FAILED: this dataset's stats differ from INIT's ({bad[:6]}). The dataset changed since INIT "
+             "was trained; an adapter trained here would be refused at eval.")
+print(f"stats check OK: {n} stats match INIT's")
+PYEOF
+    then
+      log "INIT stats check FAILED (see above); not training"; exit 1
+    fi
   else
     BASE=$WS/pi05_subtask_base
     [ -f "$BASE/policy_preprocessor.json" ] || $PY training/pi05_finetune/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
