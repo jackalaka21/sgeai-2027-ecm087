@@ -26,6 +26,9 @@ mkdir -p sim/eval_result "$IPC_DIR"
 X_AUTH=()
 [ -n "${XAUTHORITY:-}" ] && [ -f "$XAUTHORITY" ] && X_AUTH=(-e XAUTHORITY=/tmp/.Xauthority -v "$XAUTHORITY:/tmp/.Xauthority:ro")
 
+# Clean up any leftover sim container from an interrupted run so --name ecm087-sim never conflicts
+docker rm -f ecm087-sim >/dev/null 2>&1 || true
+
 echo "Starting the sim. It is ready when it says it is waiting for a policy (first start can take minutes)."
 # Same flags as the organisers' deployment doc; launcher from the image's README.
 # The image's entrypoint is /bin/bash, so clear it (--entrypoint ""); otherwise the command runs as `bash bash ...` and fails.

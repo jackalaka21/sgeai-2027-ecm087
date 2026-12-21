@@ -405,15 +405,16 @@ def state_subset(policy, obs_keys, obs) -> list[int] | None:
     raise ValueError(f"the sim gives {n_sim} state values, the policy expects {ft.shape[0]}: no known mapping")
 
 
-def fix_action(a: np.ndarray, snap_grippers: bool, gripper_threshold: float = 0.0) -> np.ndarray:
+def fix_action(a: np.ndarray, snap_grippers: bool, right_gripper_threshold: float = 0.0) -> np.ndarray:
     a = a.astype(np.float32).copy()
     for sl in QUAT_SLICES:  # the model's quaternions are close to, not exactly, unit length
         n = np.linalg.norm(a[sl])
         if n > 1e-6:
             a[sl] /= n
     if snap_grippers:
-        for d in GRIPPER_DIMS:
-            a[d] = 1.0 if a[d] >= gripper_threshold else -1.0
+        # Left gripper (14) stays at neutral 0.0; right gripper (15) uses tunable threshold
+        a[GRIPPER_DIMS[0]] = 1.0 if a[GRIPPER_DIMS[0]] >= 0.0 else -1.0
+        a[GRIPPER_DIMS[1]] = 1.0 if a[GRIPPER_DIMS[1]] >= right_gripper_threshold else -1.0
     return a
 
 
@@ -534,7 +535,7 @@ class DoneTracker:
         return LINEAR_START + ([INSTALL] if cur == CLOSE else [])
 
     def _is_allowed_transition(self, cur: int, pred: int) -> bool:
-        """Enforce simulator's sequential stage gating (prevents e.g. open_the_lid -> wipe_wall_X+ jumps)."""
+        """Prevent catastrophic jumps (e.g. open_the_lid -> wipe_wall_X+) without risking deadlock."""
         if pred == cur or pred in self.done:
             return False
         if cur in LINEAR_START:
@@ -544,11 +545,13 @@ class DoneTracker:
             # From pick up the sponge (3), can enter any wipe face (4..8)
             return pred in WIPES
         if cur in WIPES:
-            remaining_wipes = [w for w in WIPES if w != cur and w not in self.done]
-            if remaining_wipes:
-                return pred in remaining_wipes
-            # All 5 wipe faces will be done once cur finishes -> allow install (9)
-            return pred == INSTALL
+            if pred in WIPES:
+                return True
+            if pred == INSTALL:
+                # Allow install once >=4 wipe faces (including cur) have been visited, so a fast face can't deadlock
+                visited_wipes = (set(self.done) | {cur}) & set(WIPES)
+                return len(visited_wipes) >= 4
+            return False
         if cur == INSTALL:
             return pred == CLOSE
         return False
@@ -611,6 +614,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
         with open(log_path, "w", newline="") as fh:
             log = csv.writer(fh)
             log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb", "adapter", "raw_rgrip_min"])
+            fh.flush()
             while True:
                 if not queue:
                     task = (make_task_string(m["task"], tracker.done, None) if is_subtask else m["task"])
@@ -651,6 +655,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                         last_pred = pred
                     log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
                                   f"{ms:.0f}", f"{mem:.2f}", used, f"{last_rgrip_min:.3f}"])
+                    fh.flush()
 
                 if recorder is not None and (action_idx % max(1, video_stride) == 0):
                     cur_txt = SUBTASKS[tracker.current] if is_subtask else m["policy_type"]
@@ -663,7 +668,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                         f"pred: {last_pred} | done: {done_txt or 'nothing'}",
                     )
 
-                action = fix_action(queue.popleft(), snap, gripper_threshold=gripper_threshold)
+                action = fix_action(queue.popleft(), snap, right_gripper_threshold=gripper_threshold)
                 if just_unstalled:
                     # Mild positional perturbation on right/left EEF xyz (0:3, 7:10) to escape handle/rim snags
                     action[0:3] += np.random.normal(0.0, 0.008, size=3).astype(np.float32)
@@ -746,11 +751,20 @@ def main() -> int:
           f"each held for {max(1, int(m.get('action_repeat', 1)))} sim step(s)")
 
     ipc = cfg["ipc"]
-    print(f"[policy] connecting to the sim at {ipc['host']}:{ipc['port']}")
-    env = RemoteEnv.make(address=(ipc["host"], int(ipc["port"])), authkey=str(ipc["authkey"]).encode())
+    host, port = ipc["host"], int(ipc["port"])
+    print(f"[policy] connecting IPC to {host}:{port}...", flush=True)
     try:
+        env = RemoteEnv.make(address=(host, port), authkey=str(ipc["authkey"]).encode())
+    except OSError as e:
+        raise SystemExit(
+            f"[policy] ERROR: could not connect to sim at {host}:{port} ({e}).\n"
+            "Start/restart Tab 1 with: export DISPLAY=:0 && bash sim/run_sim.sh\n"
+            "and wait until Tab 1 says 'Waiting for connection'."
+        ) from e
+    try:
+        print("[policy] connected! Calling env.attach() (first attach takes ~30-90s while Isaac Sim loads the scene)...", flush=True)
         meta = env.attach(full_env_cfg(cfg["env_cfg"]))
-        print(f"[policy] attached: {meta}")
+        print(f"[policy] attached: {meta}", flush=True)
         if 20 not in (env.accepted_action_dims or []):
             raise RuntimeError(f"the sim does not accept 20-dim actions: {env.accepted_action_dims}")
         for ep in range(1, episodes + 1):
