@@ -405,7 +405,7 @@ def state_subset(policy, obs_keys, obs) -> list[int] | None:
     raise ValueError(f"the sim gives {n_sim} state values, the policy expects {ft.shape[0]}: no known mapping")
 
 
-def fix_action(a: np.ndarray, snap_grippers: bool) -> np.ndarray:
+def fix_action(a: np.ndarray, snap_grippers: bool, gripper_threshold: float = 0.0) -> np.ndarray:
     a = a.astype(np.float32).copy()
     for sl in QUAT_SLICES:  # the model's quaternions are close to, not exactly, unit length
         n = np.linalg.norm(a[sl])
@@ -413,7 +413,7 @@ def fix_action(a: np.ndarray, snap_grippers: bool) -> np.ndarray:
             a[sl] /= n
     if snap_grippers:
         for d in GRIPPER_DIMS:
-            a[d] = 1.0 if a[d] >= 0 else -1.0
+            a[d] = 1.0 if a[d] >= gripper_threshold else -1.0
     return a
 
 
@@ -533,12 +533,32 @@ class DoneTracker:
             return LINEAR_START[: LINEAR_START.index(cur)]
         return LINEAR_START + ([INSTALL] if cur == CLOSE else [])
 
+    def _is_allowed_transition(self, cur: int, pred: int) -> bool:
+        """Enforce simulator's sequential stage gating (prevents e.g. open_the_lid -> wipe_wall_X+ jumps)."""
+        if pred == cur or pred in self.done:
+            return False
+        if cur in LINEAR_START:
+            idx = LINEAR_START.index(cur)
+            if idx + 1 < len(LINEAR_START):
+                return pred == LINEAR_START[idx + 1]
+            # From pick up the sponge (3), can enter any wipe face (4..8)
+            return pred in WIPES
+        if cur in WIPES:
+            remaining_wipes = [w for w in WIPES if w != cur and w not in self.done]
+            if remaining_wipes:
+                return pred in remaining_wipes
+            # All 5 wipe faces will be done once cur finishes -> allow install (9)
+            return pred == INSTALL
+        if cur == INSTALL:
+            return pred == CLOSE
+        return False
+
     def update(self, pred: int) -> bool:
         """Feed one prediction. Returns True when a switch is confirmed."""
         from lerobot_policy_pi05_subtask.subtasks import update_done
 
         self.window.append(pred)
-        if pred == self.current or self.window.count(pred) < self.k:
+        if not self._is_allowed_transition(self.current, pred) or self.window.count(pred) < self.k:
             return False
         self.done = update_done(self.done, self.current, pred)
         self.current = pred
@@ -550,10 +570,15 @@ class DoneTracker:
         return True
 
 
+PRECISION_SUBTASKS = {0, 3, 9}  # open the lid, pick up the sponge, install the new part
+
+
 # ----------------------------------------------------------------------------- main loop
 def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                 adapters: SubtaskAdapters | None = None,
-                record_video: bool = False, video_stride: int = 2) -> None:
+                record_video: bool = False, video_stride: int = 2,
+                gripper_threshold: float = 0.35, precision_steps: int | None = 8,
+                stall_recover: bool = True) -> None:
     from lerobot_policy_pi05_subtask.subtasks import SUBTASKS, make_task_string
 
     m = cfg["model"]
@@ -575,6 +600,8 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
     step = 0
     action_idx = 0
     last_pred = SUBTASKS[tracker.current] if is_subtask else m["policy_type"]
+    last_rgrip_min = 1.0
+    just_unstalled = False
     t_ep = time.time()
     log_path = log_dir / f"ep{ep:02d}.csv"
     video_path = log_dir / f"ep{ep:02d}.mp4"
@@ -583,7 +610,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
     try:
         with open(log_path, "w", newline="") as fh:
             log = csv.writer(fh)
-            log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb", "adapter"])
+            log.writerow(["sim_step", "sim_time_s", "predicted", "confirmed", "done", "infer_ms", "gpu_mem_gb", "adapter", "raw_rgrip_min"])
             while True:
                 if not queue:
                     task = (make_task_string(m["task"], tracker.done, None) if is_subtask else m["task"])
@@ -604,10 +631,16 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                             chunk = policy.predict_action_chunk(batch)
                         p = int(policy.last_subtask[0]) if is_subtask else None
                         switched = tracker.update(p) if is_subtask else False
+                    # Dynamic chunk length: tighter closed-loop control for grasping & disk insertion
+                    n_exec = int(policy.config.n_action_steps)
+                    if is_subtask and precision_steps and tracker.current in PRECISION_SUBTASKS:
+                        n_exec = min(n_exec, int(precision_steps))
                     with torch.inference_mode():
-                        chunk = post(chunk[:, : policy.config.n_action_steps])
+                        chunk = post(chunk[:, :n_exec])
                     ms = (time.time() - t0) * 1000
-                    queue.extend(np.asarray(chunk[0].detach().float().cpu()))
+                    chunk_np = np.asarray(chunk[0].detach().float().cpu())
+                    last_rgrip_min = float(chunk_np[:, 15].min()) if chunk_np.shape[-1] > 15 else 1.0
+                    queue.extend(chunk_np)
                     mem = torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else 0.0
                     pred = conf = ""
                     if is_subtask:
@@ -617,7 +650,7 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                         pred, conf = SUBTASKS[p], SUBTASKS[tracker.current]
                         last_pred = pred
                     log.writerow([step, f"{step * SIM_STEP_S:.1f}", pred, conf, "|".join(SUBTASKS[i] for i in tracker.done),
-                                  f"{ms:.0f}", f"{mem:.2f}", used])
+                                  f"{ms:.0f}", f"{mem:.2f}", used, f"{last_rgrip_min:.3f}"])
 
                 if recorder is not None and (action_idx % max(1, video_stride) == 0):
                     cur_txt = SUBTASKS[tracker.current] if is_subtask else m["policy_type"]
@@ -626,11 +659,16 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                     recorder.write(
                         obs,
                         cfg["obs_keys"],
-                        f"ep {ep:02d} | t={step * SIM_STEP_S:5.1f}s | cur: {cur_txt} | pred: {last_pred}{ad_txt}",
-                        f"done: {done_txt or 'nothing'}",
+                        f"ep {ep:02d} | t={step * SIM_STEP_S:5.1f}s | cur: {cur_txt} | rgrip={last_rgrip_min:+.2f}{ad_txt}",
+                        f"pred: {last_pred} | done: {done_txt or 'nothing'}",
                     )
 
-                action = fix_action(queue.popleft(), snap)
+                action = fix_action(queue.popleft(), snap, gripper_threshold=gripper_threshold)
+                if just_unstalled:
+                    # Mild positional perturbation on right/left EEF xyz (0:3, 7:10) to escape handle/rim snags
+                    action[0:3] += np.random.normal(0.0, 0.008, size=3).astype(np.float32)
+                    action[7:10] += np.random.normal(0.0, 0.008, size=3).astype(np.float32)
+                    just_unstalled = False
                 action_idx += 1
                 for _ in range(repeat):
                     obs, terminated, truncated = env.step(action[None])
@@ -642,7 +680,12 @@ def run_episode(env, policy, pre, post, cfg, ep: int, log_dir: Path, device,
                 arm = (st[STATE_IDX_16[:ARM_STATE_DIMS]] if st.shape[0] == 77 else st[:ARM_STATE_DIMS]).numpy()
                 arm_hist.append(arm)
                 if len(arm_hist) == stall_window and np.abs(arm_hist[-1] - arm_hist[0]).max() < stall_eps:
-                    print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  arms still for {stall_window * repeat * SIM_STEP_S:.0f}s (logged only)")
+                    if stall_recover:
+                        print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  stall detected -> flushing queue & re-planning")
+                        queue.clear()
+                        just_unstalled = True
+                    else:
+                        print(f"[ep {ep}] {step * SIM_STEP_S:6.1f}s  arms still for {stall_window * repeat * SIM_STEP_S:.0f}s (logged only)")
                     arm_hist.clear()
 
                 if bool(np.asarray(terminated).any()) or bool(np.asarray(truncated).any()):
@@ -666,6 +709,11 @@ def main() -> int:
     ap.add_argument("--run-name", default=time.strftime("%Y%m%d-%H%M%S"), help="log folder name")
     ap.add_argument("--record-video", action="store_true", help="save 3-cam HUD MP4 per episode in sim/eval_result/<run>/")
     ap.add_argument("--video-stride", type=int, default=2, help="record 1 frame every N policy actions (default 2 -> ~25 fps)")
+    ap.add_argument("--gripper-threshold", type=float, default=0.35,
+                    help="values < threshold snap to -1 (close); raise (e.g. 0.5) if gripper hesitates to close on handle")
+    ap.add_argument("--precision-steps", type=int, default=8,
+                    help="max actions per re-plan during high-precision subtasks (open lid, pick sponge, install disk); 0 disables")
+    ap.add_argument("--no-stall-recover", action="store_true", help="disable active queue-flush + perturbation on stall")
     ap.add_argument("--adapter", action="append", default=[], metavar="SUBTASK=PATH",
                     help="per-subtask LoRA adapter, e.g. 'open the lid=hf://.../pretrained_model' (repeatable; "
                          "replaces deploy.yaml's model.adapters). --checkpoint must be the plain checkpoint it was trained on")
@@ -707,7 +755,10 @@ def main() -> int:
             raise RuntimeError(f"the sim does not accept 20-dim actions: {env.accepted_action_dims}")
         for ep in range(1, episodes + 1):
             run_episode(env, policy, pre, post, cfg, ep, log_dir, device, subtask_adapters,
-                        record_video=args.record_video, video_stride=args.video_stride)
+                        record_video=args.record_video, video_stride=args.video_stride,
+                        gripper_threshold=args.gripper_threshold,
+                        precision_steps=(args.precision_steps or None),
+                        stall_recover=not args.no_stall_recover)
         return 0
     except Exception:
         traceback.print_exc()
