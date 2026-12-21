@@ -11,8 +11,8 @@
 #   bash sim/run_sim.sh
 #   bash sim/run_sim.sh --some_extra_sim_flag   # extra flags go to the sim's env_server
 #
-# Needs a display (X11): the organisers did not validate headless mode. On a desktop, or WSL2 with
-# WSLg, DISPLAY is already set. Run sim/setup_sim.sh first.
+# Needs a display (X11): the organisers did not validate headless mode. Native Linux only: WSL2 fails
+# because the sim needs Vulkan, and NVIDIA Vulkan does not work inside WSL. Run sim/setup_sim.sh first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

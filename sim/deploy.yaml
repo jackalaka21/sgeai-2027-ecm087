@@ -15,6 +15,11 @@ model:
   hysteresis: 3                      # pi05_subtask: a subtask switch needs this many of the last 5 re-plans (3 of 5)
   snap_grippers: true                # demos only use gripper -1 / +1
   lora_base: null                    # LoRA checkpoints only: base weights (default lerobot/pi05_base)
+  # pi05_subtask only: per-subtask LoRA adapters (training/pi05_finetune/train_pi05.sh with SUBTASK=... INIT=...).
+  # `checkpoint` above must be the plain checkpoint they were trained on (their INIT). It picks the subtask at
+  # every re-plan; the adapter for the confirmed subtask, if any, produces the actions. Or pass --adapter on the CLI.
+  adapters: {}
+  #   open the lid: hf://sgeai-ecm087/ecm087-checkpoints/pi05-lora-open-the-lid/005000/pretrained_model
   # Sim steps per policy action. The sim runs at 50 Hz; the dataset says 30 fps but may really be one frame
   # per sim step (organisers' teleop config: step_hz 50, record stride 1). Settle it with sim/replay_check.py.
   action_repeat: 1

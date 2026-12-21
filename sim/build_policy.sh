@@ -8,7 +8,7 @@
 #       <checkpoint> is hf://<org>/<repo>/<subfolder> or a local folder, like --checkpoint of policy_server.py.
 #       n_action_steps: actions per re-plan (0 = the checkpoint's own). Examples:
 #   bash sim/build_policy.sh submit act hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model 1 baseline
-#   bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/030000/pretrained_model 25 v1
+#   bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model 25 v1
 #
 # Then test the submission image against the sim, exactly as built: bash sim/run_policy.sh --image ecm087-submission:<tag>
 # Our private checkpoints and the gated PaliGemma tokenizer need an HF token: HF_TOKEN, or `hf auth login` on

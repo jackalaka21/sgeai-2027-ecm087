@@ -9,6 +9,16 @@
 #   RUN=pi05-run2-b16 BATCH=16 bash training/pi05_finetune/train_pi05.sh
 #   MODE=lora bash training/pi05_finetune/train_pi05.sh             # force LoRA (auto on <80 GB GPUs)
 #   SKIP_SMOKE=1 bash training/pi05_finetune/train_pi05.sh          # skip the smoke test
+#
+# Per-subtask LoRA adapter on top of a trained checkpoint (only that subtask's frames; see train_subtask_lora.py):
+#   SUBTASK="open the lid" STEPS=5000 SAVE_FREQ=1000 LR=1e-4 WARMUP=200 \
+#     INIT=hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model \
+#     bash training/pi05_finetune/train_pi05.sh                     # -> run pi05-lora-open-the-lid
+# Continue full training from a checkpoint with a fresh schedule:
+#   INIT=hf://.../020000/pretrained_model RUN=pi05-run2-cont STEPS=20000 LR=1e-5 WARMUP=500 \
+#     bash training/pi05_finetune/train_pi05.sh
+# INIT: starting weights (local folder or hf://org/repo/subfolder); default: pi05_base for a new run.
+# LR / WARMUP / DECAY_LR: learning-rate schedule overrides (cosine from LR down to DECAY_LR over STEPS).
 set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
@@ -18,6 +28,16 @@ TRAIN=$WS/venv/bin/lerobot-train
 export HF_HOME=$WS/hf_cache HF_XET_HIGH_PERFORMANCE=1 TOKENIZERS_PARALLELISM=false   # fast HF downloads (hf_transfer is retired)
 
 POLICY=${POLICY:-pi05_subtask}
+SUBTASK=${SUBTASK:-}          # per-subtask adapter: train only on this subtask's frames ('a;b' for several)
+INIT=${INIT:-}
+if [ -n "$SUBTASK" ]; then
+  [ "$POLICY" = pi05_subtask ] || { echo "SUBTASK needs POLICY=pi05_subtask (per-frame subtask prompts)"; exit 1; }
+  [ -n "$INIT" ] || { echo "SUBTASK: set INIT=<trained checkpoint> (adapters go on top of it, e.g. .../020000/pretrained_model)"; exit 1; }
+  RUN=${RUN:-pi05-lora-$(echo "$SUBTASK" | sed 's/+/plus/g; s/-/minus/g' | tr 'A-Z;' 'a-z_' | tr -c 'a-z0-9_\n' '-')}
+  # the plain checkpoint picks the subtask at eval; the adapter only has to act
+  SUBTASK_W=${SUBTASK_W:-0}
+  MODE=${MODE:-lora}          # an adapter, not a full copy of the model (MODE=full to override)
+fi
 RUN=${RUN:-$([ "$POLICY" = pi05_subtask ] && echo pi05-run2-subtask || echo pi05-run1)}
 SUBTASK_W=${SUBTASK_W:-0.5}   # weight of the subtask-text loss (pi05_subtask only)
 DATA=${DATA:-$WS/ecm087_pi05}
@@ -55,13 +75,70 @@ if [ "$POLICY" = pi05_subtask ]; then
     $PY training/pi05_finetune/add_subtask_prompts.py --root "$DATA" --labels dataset/labels/subtask_boundaries.csv 2>&1 | tee -a "$LOG"
     [ -f "$DATA/meta/ecm087_subtasks.json" ] || { log "subtask prompts FAILED"; exit 1; }
   fi
-  BASE=$WS/pi05_subtask_base
-  [ -f "$BASE/policy_preprocessor.json" ] || $PY training/pi05_finetune/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
-  [ -f "$BASE/policy_preprocessor.json" ] || { log "pi05_subtask base folder FAILED"; exit 1; }
+  if [ -n "$INIT" ]; then
+    # starting weights from a trained checkpoint (local folder, or hf://org/repo/subfolder -> downloaded)
+    BASE=$($PY - "$INIT" <<'PYEOF' 2>>"$LOG"
+import sys
+from pathlib import Path
+p = sys.argv[1]
+if p.startswith("hf://"):
+    from huggingface_hub import snapshot_download
+    org, repo, sub = p[5:].split("/", 2)
+    p = str(Path(snapshot_download(f"{org}/{repo}", allow_patterns=[f"{sub}/*"])) / sub)
+d = Path(p)
+if not (d / "model.safetensors").exists():
+    sys.exit(f"INIT {d}: no model.safetensors (a LoRA adapter can't be a starting point; merge it first)")
+print(d)
+PYEOF
+) || { log "INIT $INIT: download/check FAILED"; exit 1; }
+    log "starting weights: $INIT -> $BASE"
+    # lerobot-train normalises with this dataset's stats. They must equal the ones INIT was trained with:
+    # an adapter is applied on top of INIT and normalised with INIT's processors at eval (the server refuses a mismatch).
+    if ! $PY - "$BASE" "$DATA/meta/stats.json" <<'PYEOF' 2>&1 | tee -a "$LOG"
+import json, sys
+from pathlib import Path
+import numpy as np
+from safetensors.numpy import load_file
+base, stats = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+files = sorted(base.glob("policy_preprocessor_step_*_normalizer_processor.safetensors"))
+if not files:
+    sys.exit(f"stats check: no normalizer stats in {base}")
+bad, n = [], 0
+for key, a in load_file(str(files[0])).items():
+    feat, stat = key.rsplit(".", 1)
+    if feat not in stats or stat not in stats[feat]:
+        continue
+    n += 1
+    if not np.allclose(a, np.asarray(stats[feat][stat], dtype=a.dtype).reshape(a.shape), atol=1e-5):
+        bad.append(key)
+if n == 0:
+    sys.exit("stats check: nothing to compare")
+if bad:
+    sys.exit(f"stats check FAILED: this dataset's stats differ from INIT's ({bad[:6]}). The dataset changed since INIT "
+             "was trained; an adapter trained here would be refused at eval.")
+print(f"stats check OK: {n} stats match INIT's")
+PYEOF
+    then
+      log "INIT stats check FAILED (see above); not training"; exit 1
+    fi
+  else
+    BASE=$WS/pi05_subtask_base
+    [ -f "$BASE/policy_preprocessor.json" ] || $PY training/pi05_finetune/make_pi05_subtask_base.py --out "$BASE" 2>&1 | tee -a "$LOG"
+    [ -f "$BASE/policy_preprocessor.json" ] || { log "pi05_subtask base folder FAILED"; exit 1; }
+  fi
   POLICY_ARGS=(--policy.type=pi05_subtask --policy.pretrained_path="$BASE" --policy.subtask_loss_weight="$SUBTASK_W")
 else
   [ -f "$DATA/meta/ecm087_subtasks.json" ] && { log "DATA has subtask prompts; run 1 needs a fresh DATA dir (DATA=...)"; exit 1; }
-  POLICY_ARGS=(--policy.type=pi05 --policy.pretrained_path=lerobot/pi05_base)
+  POLICY_ARGS=(--policy.type=pi05 --policy.pretrained_path="${INIT:-lerobot/pi05_base}")
+fi
+[ -n "${LR:-}" ] && POLICY_ARGS+=(--policy.optimizer_lr="$LR")
+[ -n "${WARMUP:-}" ] && POLICY_ARGS+=(--policy.scheduler_warmup_steps="$WARMUP")
+[ -n "${DECAY_LR:-}" ] && POLICY_ARGS+=(--policy.scheduler_decay_lr="$DECAY_LR")
+POLICY_ARGS+=(--policy.scheduler_decay_steps="$STEPS")   # finish the cosine decay at the last step
+if [ -n "$SUBTASK" ]; then
+  export SUBTASKS="$SUBTASK" DATASET_ROOT="$DATA"
+  TRAIN="$PY training/pi05_finetune/train_subtask_lora.py"   # lerobot-train limited to SUBTASK's frames
+  log "subtask adapter: $SUBTASK (subtask loss weight $SUBTASK_W)"
 fi
 TRAIN_EPS=$(jq -c .train "$DATA/meta/ecm087_split.json")
 log "train episodes: $(jq '.train|length' "$DATA/meta/ecm087_split.json"), holdout: $(jq '.holdout|length' "$DATA/meta/ecm087_split.json")"

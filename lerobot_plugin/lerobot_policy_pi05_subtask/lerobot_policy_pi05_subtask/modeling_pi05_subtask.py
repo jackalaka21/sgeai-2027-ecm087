@@ -207,11 +207,18 @@ class PI05SubtaskPolicy(PI05Policy):
         return tokens, masks, ar
 
     @torch.no_grad()
-    def predict_action_chunk(self, batch: dict[str, Tensor], **kwargs) -> Tensor:
+    def predict_action_chunk(self, batch: dict[str, Tensor], subtask: list[int] | None = None, **kwargs) -> Tensor:
+        """Action chunk. The prompt must not contain the subtask: the model picks it (policy.last_subtask),
+        unless `subtask` (one index per sample) is given, e.g. by the server when a per-subtask LoRA adapter
+        acts and the plain model has already chosen the subtask."""
         self.eval()
         tokens, masks = batch[OBS_LANGUAGE_TOKENS], batch[OBS_LANGUAGE_ATTENTION_MASK]
         loss_mask = batch.get(OBS_SUBTASK_LOSS_MASK)
-        if loss_mask is None or not bool(loss_mask.any()):  # no subtask given: choose it
+        if subtask is not None:  # subtask chosen by the caller
+            idx = [int(i) for i in subtask]
+            self.last_subtask = idx
+            tokens, masks, ar = self._append_subtask(tokens, masks, idx)
+        elif loss_mask is None or not bool(loss_mask.any()):  # no subtask given: choose it
             idx, _ = self.predict_subtask(batch)
             self.last_subtask = idx
             tokens, masks, ar = self._append_subtask(tokens, masks, idx)
