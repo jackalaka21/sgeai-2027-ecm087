@@ -1,59 +1,82 @@
-# sgeai-2027-ecm087
+# RoboSG! 2027 - Chamber Service pi0.5
 
-Team **ECM-087** (`jackalaka21`, `Hans-nn`, `ChengYeeYu`) repository for the **Singapore Embodied AI Challenge for Manufacturing (ECM 2027 / RoboSG! 2027)**.
+Team **ECM-087** (`jackalaka21`, `Hans-nn`, `ChengYeeYu`) entry for the **Singapore Embodied AI Challenge for Manufacturing** (ECM 2027 / RoboSG! 2027).
 
-* **Playbook & Audit Findings:** [`docs/MASTER_PLAN.md`](docs/MASTER_PLAN.md)
-* **3-Person Team Workflow:** [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)
-* **Experiment & Leaderboard Tracker:** [`configs/experiments.yaml`](configs/experiments.yaml)
-* **Shared Hugging Face Checkpoints:** https://huggingface.co/sgeai-ecm087/ecm087-checkpoints
+The project trains and evaluates policies for the chamber-service manipulation task, with a current focus on fine-tuning LeRobot `pi05` using subtask-aware training and running the resulting policy against the organisers' simulation.
 
----
+## Current Repository State
 
-## Repository Structure
+The repository now includes work from three active areas:
+
+- **Base repository:** ACT, Diffusion Policy, SmolVLA, and hierarchical-expert starting points with shared configuration and Docker support.
+- **`chengyee/feat/data_labelling`:** data-state extraction, subtask boundary labelling, quality-control contact sheets, RunPod pi0.5 fine-tuning scripts, and a pi0.5 subtask LeRobot plugin.
+- **`jack/feat/sim-video-recording`:** the local simulation workflow, policy container, submission-image tooling, and simulation diagnostics. This branch also extends the policy server and simulator scripts for evaluation and recording.
+
+The feature branches may be supersets of `main` and should be reviewed before merging. Their README and code are available directly from each branch:
+
+- [`chengyee/feat/data_labelling`](https://github.com/jackalaka21/sgeai-2027-ecm087/tree/chengyee/feat/data_labelling)
+- [`jack/feat/sim-video-recording`](https://github.com/jackalaka21/sgeai-2027-ecm087/tree/jack/feat/sim-video-recording)
+
+## Repository Layout
 
 ```text
-sgeai-2027-ecm087/
-├── README.md                               # This hub (quick start + 1-click Colab links)
-├── Dockerfile                              # Offline submission container (HF_HUB_OFFLINE=1)
-├── requirements.txt                        # Exact pinned deps (lerobot 0.6.1, av 15.x, packaging <26)
-├── .github/workflows/build-docker.yml      # Free GitHub Actions -> ghcr.io image builder
-├── docs/
-│   ├── MASTER_PLAN.md                      # Competition rules, leaderboard analysis & troubleshooting
-│   └── TEAM_WORKFLOW.md                    # Branching, HF checkpoint naming & 3-person role split
+.
+├── README.md
+├── Dockerfile
+├── requirements.txt
+├── .github/workflows/build-docker.yml
 ├── configs/
-│   ├── deploy.yaml                         # Runtime IPC, policy_type & stall-escape config
-│   └── experiments.yaml                    # Shared experiment matrix & subtask score tracker
-├── notebooks/                              # Run in Google Colab Pro (0 GB laptop disk used)
-│   ├── 00_download_to_gdrive.ipynb         # Optional: stream HF -> Google Drive
-│   ├── 01_train_act.ipynb                  # Policy #1: ACT (smoke test or full 900-ep ResNet-34)
-│   ├── 02_train_diffusion.ipynb            # Policy #2: Diffusion Policy (n_obs_steps=2, ResNet-34)
-│   ├── 03_train_smolvla.ipynb              # Policy #3: SmolVLA (pretrained VLM + Flow-Matching)
-│   └── 04_train_hierarchical_experts.ipynb # Policy #4: Hierarchical 3-Expert + StageRouterMLP
+│   ├── deploy.yaml
+│   └── experiments.yaml
+├── docs/
+│   ├── MASTER_PLAN.md
+│   └── TEAM_WORKFLOW.md
+├── notebooks/
+│   ├── 00_download_to_gdrive.ipynb
+│   ├── 01_train_act.ipynb
+│   ├── 02_train_diffusion.ipynb
+│   ├── 03_train_smolvla.ipynb
+│   └── 04_train_hierarchical_experts.ipynb
 ├── scripts/
-│   ├── download_data.py                    # Selective HF downloader for Linux VMs / RunPod
-│   └── split_stages.py                     # Monotonic StageRouterMLP trainer for Policy #4
+│   ├── download_data.py
+│   └── split_stages.py
 └── src/
-    └── policy_server.py                    # Verified EnvService IPC client (ACT/Diffusion/SmolVLA)
+    └── policy_server.py
 ```
 
----
+The feature branches reorganise and extend this layout with `data_processing/`, `dataset/`, `lerobot_plugin/`, `sim/`, and `training/`. See the branch-specific READMEs and documentation for the complete, implementation-ready instructions.
 
-## 1-Click Colab Pro Notebooks (Zero Laptop Storage)
+## Policies
 
-| # | Notebook | Policy / Purpose | Open in Colab |
-| :-: | :--- | :--- | :-: |
-| **00** | `00_download_to_gdrive.ipynb` | Optional: stream HF datasets straight to Google Drive | [Open](https://colab.research.google.com/github/jackalaka21/sgeai-2027-ecm087/blob/main/notebooks/00_download_to_gdrive.ipynb) |
-| **01** | `01_train_act.ipynb` | **Policy #1 — ACT** (Pretrained ResNet-34 @ 480×640, 900 eps; has smoke-test toggle) | [Open](https://colab.research.google.com/github/jackalaka21/sgeai-2027-ecm087/blob/main/notebooks/01_train_act.ipynb) |
-| **02** | `02_train_diffusion.ipynb` | **Policy #2 — Diffusion Policy** (`n_obs_steps=2`, multi-modal wiping/grasping) | [Open](https://colab.research.google.com/github/jackalaka21/sgeai-2027-ecm087/blob/main/notebooks/02_train_diffusion.ipynb) |
-| **03** | `03_train_smolvla.ipynb` | **Policy #3 — SmolVLA** (Pretrained VLM + Flow-Matching for Subtask 5 & sim-to-real) | [Open](https://colab.research.google.com/github/jackalaka21/sgeai-2027-ecm087/blob/main/notebooks/03_train_smolvla.ipynb) |
-| **04** | `04_train_hierarchical_experts.ipynb` | **Policy #4 — Hierarchical 3-Expert** (StageRouter + 3 stage-tuned experts) | [Open](https://colab.research.google.com/github/jackalaka21/sgeai-2027-ecm087/blob/main/notebooks/04_train_hierarchical_experts.ipynb) |
+| Policy | Role |
+| :--- | :--- |
+| ACT | Colab training and offline submission fallback |
+| Diffusion Policy | Multi-modal wiping and grasping policy |
+| SmolVLA | Pretrained VLM and flow-matching policy |
+| Hierarchical experts | Stage Router plus stage-specific expert policies |
+| pi0.5 / `pi05_subtask` | Current subtask-aware policy direction on the feature branches |
 
----
+## Data and Checkpoints
 
-## 3-Step End-to-End Workflow (\$0 Extra Cloud Cost)
+- Training demonstrations come from the `Roco_ChamberTask_LeRobot_v30` batches.
+- Raw HDF5 state archives are used for subtask labelling; large datasets and model weights must not be committed to GitHub.
+- Shared fine-tuned checkpoints are stored under [`sgeai-ecm087/ecm087-checkpoints`](https://huggingface.co/sgeai-ecm087/ecm087-checkpoints).
+- Add Hugging Face credentials only as environment variables or repository/Colab secrets. Never commit a token.
 
-1. **Train in Colab Pro (A100 / L4):** Open any notebook `01`–`04`, add your Hugging Face Write token as Colab Secret `HF_TOKEN`, and run all cells. Checkpoints auto-upload to `sgeai-ecm087/ecm087-checkpoints`.
-2. **Build Offline Docker Image (Free on GitHub Actions):**
-   * Add a Hugging Face Read token as repository secret **`HF_READ_TOKEN`** under **Settings → Secrets and variables → Actions**.
-   * Run **Actions → Build & Push Offline Submission Docker Image**, passing `hf_model_repo`, `hf_subfolder`, and `image_tag`.
-3. **Submit & Track:** Submit `ghcr.io/jackalaka21/sgeai-2027-ecm087:<tag>` to the official ECM 2027 portal and log per-subtask scores in [`configs/experiments.yaml`](configs/experiments.yaml).
+## Baseline Workflow
+
+1. Open a policy notebook in [`notebooks/`](notebooks/) and run it in Google Colab.
+2. Upload the selected checkpoint to the shared Hugging Face checkpoint repository.
+3. Configure the experiment and submission settings in [`configs/`](configs/).
+4. Build and push the offline submission container with the GitHub Actions workflow.
+
+The pi0.5, RunPod, simulator, and labelled-dataset workflows are documented on the feature branches and will become the main workflow after those branches are reviewed and merged.
+
+## Competition Resources
+
+- [Competition portal](https://nrp.gov.sg/SGEAIchallenge/)
+- [Official simulation repository](https://github.com/rocochallenge/ecm2027_sim_track)
+- [Hugging Face challenge organisation](https://huggingface.co/sgeaichallenge)
+- [Team master plan](docs/MASTER_PLAN.md)
+- [Team workflow](docs/TEAM_WORKFLOW.md)
+- [Experiment tracker](configs/experiments.yaml)
