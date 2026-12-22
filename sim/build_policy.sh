@@ -9,8 +9,12 @@
 #       n_action_steps: actions per re-plan (0 = the checkpoint's own). Examples:
 #   bash sim/build_policy.sh submit act hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model 1 baseline
 #   bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model 25 v1
+#   ADAPTERS="open the lid=hf://sgeai-ecm087/ecm087-checkpoints/pi05-lora-open-the-lid/005000/pretrained_model" \
+#     bash sim/build_policy.sh submit pi05_subtask hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model 25 v2
+#       ADAPTERS: per-subtask LoRA adapters baked in ("SUBTASK=hf://...", several separated by ';')
 #
-# Then test the submission image against the sim, exactly as built: bash sim/run_policy.sh --image ecm087-submission:<tag>
+# The image's entrypoint is sim/grpc_client.py (the leaderboard's gRPC protocol). Test it against a gRPC sim:
+#   GRPC=1 bash sim/run_sim.sh, then bash sim/run_policy.sh --image ecm087-submission:<tag>
 # Our private checkpoints and the gated PaliGemma tokenizer need an HF token: HF_TOKEN, or `hf auth login` on
 # this PC. It reaches the build as a BuildKit secret, so it is not stored in the image.
 set -euo pipefail
@@ -22,7 +26,7 @@ if [ "${1:-dev}" = dev ]; then
   echo "== built ecm087-policy:dev. Use it with: bash sim/run_policy.sh ..."
   exit 0
 fi
-if [ "$1" != submit ] || [ $# -lt 3 ]; then sed -n '2,12p' "$0"; exit 1; fi
+if [ "$1" != submit ] || [ $# -lt 3 ]; then sed -n '2,17p' "$0"; exit 1; fi
 TYPE=$2 CKPT=$3 N=${4:-0} TAG=${5:-latest}
 case "$TYPE" in act|pi05|pi05_subtask) ;; *) echo "policy_type must be act, pi05 or pi05_subtask"; exit 1;; esac
 
@@ -39,6 +43,8 @@ else echo "NOTE: no HF token found: only public checkpoints, and no pi0.5 (its t
 
 docker build -f sim/Dockerfile --target submission ${SECRET[@]+"${SECRET[@]}"} ${LOCAL[@]+"${LOCAL[@]}"} \
   --build-arg POLICY_TYPE="$TYPE" --build-arg CHECKPOINT="$CKPT" --build-arg N_ACTION_STEPS="$N" \
+  --build-arg ADAPTERS="${ADAPTERS:-}" \
   -t "ecm087-submission:$TAG" .
 echo "== built ecm087-submission:$TAG ($(docker image inspect -f '{{.Size}}' "ecm087-submission:$TAG" | awk '{printf "%.1f GB", $1/1e9}'))"
-echo "   Test it, exactly as built, against the running sim: bash sim/run_policy.sh --image ecm087-submission:$TAG"
+echo "   Test it, exactly as built, against a gRPC sim (GRPC=1 bash sim/run_sim.sh): bash sim/run_policy.sh --image ecm087-submission:$TAG"
+echo "   Submission archive: docker save ecm087-submission:$TAG | gzip > ecm087-submission-$TAG.tar.gz"

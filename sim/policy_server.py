@@ -1,12 +1,14 @@
 """ECM-087 policy server: drives the organisers' sim with our LeRobot policy over the sim's IPC protocol.
-It runs in our policy container: sim/run_policy.sh on the 5060 Ti PC, and as the submission image's command.
+It runs in our policy container via sim/run_policy.sh on the 5060 Ti PC, against the older sim image (1fd0e3ea9).
+The leaderboard uses the gRPC protocol instead: sim/grpc_client.py (the submission image's entrypoint),
+which reuses the loading, frame, adapter and Done-memory code from this file.
 
     bash sim/run_sim.sh                                   # terminal 1: the sim, waits on 127.0.0.1:50000
     bash sim/run_policy.sh                                # terminal 2: this script, settings from sim/deploy.yaml
     bash sim/run_policy.sh python sim/policy_server.py --policy-type act --n-action-steps 1 \
         --checkpoint hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model   # official baseline
     bash sim/run_policy.sh python sim/policy_server.py --policy-type pi05_subtask --n-action-steps 25 \
-        --checkpoint hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/005000/pretrained_model --episodes 1
+        --checkpoint hf://sgeai-ecm087/ecm087-checkpoints/pi05-run2-subtask/020000/pretrained_model --episodes 1
 
 Per episode:
     reset -> loop { when the action queue is empty: build the frame (3 cameras, state subset, prompt),
@@ -299,18 +301,48 @@ class SubtaskAdapters:
 
     def plan(self, policy, batch, tracker) -> tuple[torch.Tensor, int, bool, str]:
         """One re-plan -> (action chunk, predicted subtask, switch confirmed, adapter used or '-')."""
+        chunk, preds, switched, used = self.plan_batch(policy, batch, [tracker])
+        return chunk, preds[0], switched[0], used[0]
+
+    def plan_batch(self, policy, batch, trackers) -> tuple[torch.Tensor, list[int], list[bool], list[str]]:
+        """One re-plan for B environments (batch rows), each with its own Done memory (trackers[b]).
+        Rows are grouped by the adapter their confirmed subtask uses: one forward pass per group."""
         self.use(None)
         with torch.inference_mode():
             idx, _ = policy.predict_subtask(batch)
-        pred = int(idx[0])
-        switched = tracker.update(pred)
-        name = self.by_subtask.get(tracker.current)
-        self.use(name)
+        preds = [int(i) for i in idx]
+        switched = [t.update(p) for t, p in zip(trackers, preds)]
+        names = [self.by_subtask.get(t.current) for t in trackers]
+        # with an adapter: act on the confirmed subtask (what the adapter was trained for);
+        # without: exactly as the plain server does, on this re-plan's prediction
+        subtask = [t.current if n else p for t, n, p in zip(trackers, names, preds)]
+        parts = []
+        for name in dict.fromkeys(names):
+            rows = [b for b, n in enumerate(names) if n == name]
+            self.use(name)
+            with torch.inference_mode():
+                parts.append((rows, policy.predict_action_chunk(select_rows(batch, rows, len(names)),
+                                                                subtask=[subtask[b] for b in rows])))
         with torch.inference_mode():
-            # with an adapter: act on the confirmed subtask (what the adapter was trained for);
-            # without: exactly as the plain server does, on this re-plan's prediction
-            chunk = policy.predict_action_chunk(batch, subtask=[tracker.current if name else pred])
-        return chunk, pred, switched, name or "-"
+            chunk = parts[0][1].new_empty((len(names), *parts[0][1].shape[1:]))
+            for rows, part in parts:
+                chunk[rows] = part
+        return chunk, preds, switched, [n or "-" for n in names]
+
+
+def select_rows(batch: dict[str, Any], rows: list[int], n: int) -> dict[str, Any]:
+    """The given rows of a preprocessed batch of n samples (tensors and per-sample lists; other values kept)."""
+    if len(rows) == n:
+        return batch
+    out = {}
+    for k, v in batch.items():
+        if isinstance(v, torch.Tensor) and v.ndim > 0 and v.shape[0] == n:
+            out[k] = v[rows]
+        elif isinstance(v, list) and len(v) == n:
+            out[k] = [v[r] for r in rows]
+        else:
+            out[k] = v
+    return out
 
 
 def check_same_stats(base_ckpt: Path, adapter_ckpt: Path, subtask: str) -> None:
@@ -322,7 +354,8 @@ def check_same_stats(base_ckpt: Path, adapter_ckpt: Path, subtask: str) -> None:
         if not g.exists():
             raise ValueError(f"adapter {subtask!r}: {g.name} missing; was it trained on a different setup?")
         a, b = load_file(str(f)), load_file(str(g))
-        bad = [k for k in a if k not in b or a[k].shape != b[k].shape or not torch.allclose(a[k], b[k], atol=1e-5)]
+        # image stats are sampled per run and unused (VISUAL normalisation is IDENTITY): skip them
+        bad = [k for k in a if not k.startswith("observation.images.") and (k not in b or a[k].shape != b[k].shape or not torch.allclose(a[k], b[k], atol=1e-5))]
         if bad:
             raise ValueError(f"adapter {subtask!r} was trained with different normalisation stats than the base "
                              f"checkpoint ({f.name}: {bad[:4]}). Train it on the same prepared dataset.")

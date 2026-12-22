@@ -7,3 +7,6 @@ packaging>=24.2,<26
 pyyaml>=6.0
 # sim/check_sim.py saves the camera images
 pillow
+# sim/grpc_client.py: the leaderboard's gRPC policy protocol (organisers' requirements/policy-grpc.txt)
+grpcio>=1.60
+protobuf>=5

@@ -1,12 +1,14 @@
-# ECM-087 policy image: our policy (sim/policy_server.py) in its own container, next to the organisers' sim.
+# ECM-087 policy image: our policy in its own container, next to the organisers' sim.
 # Python 3.12, PyTorch 2.11 for CUDA 12.8 (the RTX 5060 Ti needs >= 12.8), LeRobot 0.6.1, our pi05_subtask plugin.
-# No Isaac Sim inside: it talks to the sim over IPC on 127.0.0.1:50000, like the organisers' own policy client.
+# No Isaac Sim inside.
 #
 # Build from the repo root with sim/build_policy.sh. Two targets:
 #   dev         no model, no code: sim/run_policy.sh mounts this repo into it and runs the code from here
-#   submission  (default) one checkpoint + the PaliGemma tokenizer baked in; runs offline with no arguments
+#   submission  (default) one checkpoint, optional per-subtask adapters and the PaliGemma tokenizer baked in.
+#               Entrypoint sim/grpc_client.py, no arguments: the leaderboard's gRPC protocol. The evaluator
+#               runs it with -e ECM27_EVAL_ENDPOINT=<host:port> on its network, and --gpus.
 #
-# Running either needs (sim/run_policy.sh does all of it):
+# The dev image with sim/policy_server.py (older sim image's IPC protocol) needs (sim/run_policy.sh does it):
 #   --network=host     the sim listens on 127.0.0.1:50000
 #   -e TMPDIR=/tmp/ecm087-ipc -v /tmp/ecm087-ipc:/tmp/ecm087-ipc, and the same in the sim container:
 #                      the sim's camera tensors arrive through a socket in the sim's temp folder
@@ -41,16 +43,20 @@ FROM dev AS submission
 ARG POLICY_TYPE=act
 ARG CHECKPOINT=hf://sgeaichallenge/ecm27_sim_track/checkpoint-50000/pretrained_model
 ARG N_ACTION_STEPS=0
+# per-subtask LoRA adapters (pi05_subtask): "SUBTASK=hf://...;SUBTASK=hf://..." or empty
+ARG ADAPTERS=""
 ENV HF_HOME=/opt/hf
 COPY sim/bake_model.py /app/sim/bake_model.py
 # the HF token is a BuildKit secret: it is used during this step only and is not stored in the image
 RUN --mount=type=bind,from=checkpoint_dir,target=/mnt/checkpoint_dir \
     --mount=type=secret,id=hf_token,required=false \
     python sim/bake_model.py bake --policy-type "$POLICY_TYPE" --checkpoint "$CHECKPOINT" \
-        --local-dir /mnt/checkpoint_dir --out /opt/ckpt
+        --local-dir /mnt/checkpoint_dir --out /opt/ckpt --adapters "$ADAPTERS"
 COPY sim/ /app/sim/
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-    POLICY_TYPE=$POLICY_TYPE N_ACTION_STEPS=$N_ACTION_STEPS EPISODES=20
-# with no internet: the config, pre/post-processors and tokenizer must load from the image alone
+    POLICY_TYPE=$POLICY_TYPE N_ACTION_STEPS=$N_ACTION_STEPS
+# with no internet: the config, pre/post-processors, tokenizer and adapters must load from the image alone
 RUN python sim/bake_model.py verify --policy-type "$POLICY_TYPE" --out /opt/ckpt
-CMD ["sh", "-c", "exec python sim/policy_server.py --policy-type \"$POLICY_TYPE\" --checkpoint /opt/ckpt --n-action-steps \"$N_ACTION_STEPS\" --episodes \"$EPISODES\""]
+# the evaluator starts the image with no arguments; CMD [] clears the dev stage's "bash"
+ENTRYPOINT ["python", "-u", "sim/grpc_client.py"]
+CMD []

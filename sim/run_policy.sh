@@ -4,7 +4,8 @@
 #   bash sim/run_policy.sh                                       # python sim/policy_server.py (settings: sim/deploy.yaml)
 #   bash sim/run_policy.sh python sim/policy_server.py --episodes 3
 #   bash sim/run_policy.sh bash                                  # a shell inside the container
-#   bash sim/run_policy.sh --image ecm087-submission:v1          # a submission image exactly as built (EPISODES=1)
+#   bash sim/run_policy.sh --image ecm087-submission:v2          # a submission image exactly as built, against
+#                                                                 # a gRPC sim (GRPC=1 bash sim/run_sim.sh)
 #
 # Default image: ecm087-policy:dev (bash sim/build_policy.sh), with this repo mounted at /app, so it runs the
 # code as it is in this folder. hf://... checkpoints are cached in ~/.cache/ecm087-policy-hf; ours are private
@@ -23,7 +24,7 @@ mkdir -p "$IPC_DIR" sim/eval_result
 if [ "${1:-}" = --image ]; then   # a submission image: its own code, model and command; offline, no token
   [ $# -ge 2 ] || { echo "usage: bash sim/run_policy.sh --image <image> [command...]"; exit 1; }
   IMAGE=$2; shift 2
-  OPTS=(-v "$PWD/sim/eval_result:/app/sim/eval_result" -e EPISODES="${EPISODES:-1}")
+  OPTS=(-v "$PWD/sim/eval_result:/app/sim/eval_result" -e ECM27_EVAL_ENDPOINT="${ECM27_EVAL_ENDPOINT:-127.0.0.1:50000}")
 else
   IMAGE=ecm087-policy:dev
   [ $# -gt 0 ] || set -- python sim/policy_server.py

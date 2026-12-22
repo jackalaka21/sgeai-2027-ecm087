@@ -106,7 +106,8 @@ if not files:
 bad, n = [], 0
 for key, a in load_file(str(files[0])).items():
     feat, stat = key.rsplit(".", 1)
-    if feat not in stats or stat not in stats[feat]:
+    # image stats are sampled per run and unused (VISUAL normalisation is IDENTITY): only state/action matter
+    if feat.startswith("observation.images.") or feat not in stats or stat not in stats[feat]:
         continue
     n += 1
     if not np.allclose(a, np.asarray(stats[feat][stat], dtype=a.dtype).reshape(a.shape), atol=1e-5):
