@@ -12,7 +12,6 @@ Run every command from the repo root.
 | `pi05_finetune/add_subtask_prompts.py` | Writes the per-frame prompt `<task> \|\| <done> \|\| <subtask>` into the merged dataset, from `dataset/labels/subtask_boundaries.csv`. Drops episodes with invalid labels from the train split | Called by `train_pi05.sh` |
 | `pi05_finetune/make_pi05_subtask_base.py` | Builds `/workspace/pi05_subtask_base`: the `lerobot/pi05_base` weights plus our `pi05_subtask` config and processors, as the starting point for training | Called by `train_pi05.sh` |
 | `pi05_finetune/train_subtask_lora.py` | `lerobot-train` limited to the frames of chosen subtasks (`SUBTASKS` env var), for **per-subtask LoRA adapters**. Swaps LeRobot's sampler for one that reads each frame's subtask from its prompt; everything else is `lerobot-train`'s own | Called by `train_pi05.sh` when `SUBTASK` is set |
-| `ACT/01_train_act.ipynb` | ACT on all 900 episodes, on Google Colab (A100 or L4). The fallback policy | Only if pi0.5 fails |
 
 ## Launch a training run
 

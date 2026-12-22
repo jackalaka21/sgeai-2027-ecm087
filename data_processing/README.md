@@ -10,7 +10,6 @@ Runs on the laptop with the repo's `.venv`. No GPU needed. Run every command fro
 | `label_subtasks.py` | Rule-based labels from those states: the 6 subtask end frames (open, removed, boxed, wiped, installed, closed) and the 5 wipe faces, using the official scorer's geometry. Writes `dataset/labels/subtask_boundaries.csv` | After extraction, or after changing a rule |
 | `qc_contact_sheets.py` | Check by eye: for each episode, an image of head-camera frames 1 s before, at and 1 s after each boundary (`--wipe`: each wipe face). Downloads only the head-camera video. Output in `qc/` (not in git) | After labelling |
 | `overnight_states.sh` | Unattended job: extract → label → upload to the HF dataset `sgeai-ecm087/ecm087-states`. Retries failed rounds | For the full extraction |
-| `watchdog_overnight.sh` | Restarts `overnight_states.sh` if a download stalls for 10 min or the job dies | Alongside the overnight job |
 
 ## How to run
 Quick test on a few episodes (writes to `/tmp`, so the real CSV isn't overwritten):
@@ -25,7 +24,6 @@ Full extraction, overnight:
 tmux new -s overnight
 bash data_processing/overnight_states.sh                 # default batches: batch1 batch3 batch4
 # Ctrl-b then d to detach; check with: tail -f dataset/dataset_states/overnight.log
-nohup setsid bash data_processing/watchdog_overnight.sh >/dev/null 2>&1 &   # optional watchdog
 ```
 Before an overnight run: an HF read token (`hf auth login`), working DNS in WSL, sleep turned off, ~2 GB for the output, and up to 20 GB of temp space per worker (the largest HDF5 is 19 GB).
 
